@@ -19,6 +19,101 @@ enum UserRole {
   ADMIN
 }
 
+enum MatchSource {
+  OFFICIAL
+  SIMULATED
+  HISTORICAL
+}
+
+enum MatchFormat {
+  T20
+  ODI
+  TEST
+}
+
+enum MatchStatus {
+  SCHEDULED
+  LIVE
+  COMPLETED
+  ABANDONED
+}
+
+enum MatchResultType {
+  WIN
+  TIE
+  DRAW
+  NO_RESULT
+}
+
+enum TossDecision {
+  BAT
+  BOWL
+}
+
+enum InningsStatus {
+  NOT_STARTED
+  IN_PROGRESS
+  COMPLETED
+}
+
+enum ExtraType {
+  WIDE
+  NO_BALL
+  BYE
+  LEG_BYE
+  PENALTY
+}
+
+enum WicketType {
+  BOWLED
+  CAUGHT
+  LBW
+  STUMPED
+  RUN_OUT
+  HIT_WICKET
+  OBSTRUCTING_FIELD
+  HIT_BALL_TWICE
+  RETIRED_OUT
+  TIMED_OUT
+  OTHER
+}
+
+enum PlayerRole {
+  BATTER
+  WICKET_KEEPER
+  ALL_ROUNDER
+  BOWLER
+}
+
+enum PredictionBucket {
+  ZERO_TO_FIVE
+  SIX_TO_TEN
+  ELEVEN_PLUS
+}
+
+enum PredictionStatus {
+  PENDING
+  SETTLED
+}
+
+enum ChatModerationStatus {
+  APPROVED
+  REJECTED
+}
+
+enum AiCommentaryStatus {
+  PENDING
+  PROCESSING
+  PUBLISHED
+  FAILED
+  SUPERSEDED
+}
+
+enum AiContentSource {
+  GEMINI
+  LOCAL_FALLBACK
+}
+
 model User {
   id           String   @id @default(cuid()) @db.VarChar(30)
   name         String   @db.VarChar(80)
@@ -27,6 +122,265 @@ model User {
   role         UserRole @default(FAN)
   createdAt    DateTime @default(now()) @db.Timestamptz(6)
   updatedAt    DateTime @updatedAt @db.Timestamptz(6)
+  predictions  Prediction[]
+  chatMessages ChatMessage[]
 
   @@index([role])
+}
+
+model Country {
+  id        String   @id @default(cuid()) @db.VarChar(30)
+  name      String   @unique @db.VarChar(100)
+  code      String   @unique @db.VarChar(3)
+  createdAt DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt DateTime @updatedAt @db.Timestamptz(6)
+
+  teams   Team[]
+  series  Series[]
+  players Player[]
+}
+
+model Team {
+  id        String   @id @default(cuid()) @db.VarChar(30)
+  name      String   @db.VarChar(120)
+  shortName String   @db.VarChar(20)
+  countryId String?  @db.VarChar(30)
+  createdAt DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt DateTime @updatedAt @db.Timestamptz(6)
+
+  country       Country? @relation(fields: [countryId], references: [id], onDelete: SetNull)
+  players       Player[]
+  teamAMatches  Match[]  @relation("TeamA")
+  teamBMatches  Match[]  @relation("TeamB")
+  wonMatches    Match[]  @relation("MatchWinner")
+  tossWins      Match[]  @relation("TossWinner")
+  battingInnings Innings[] @relation("BattingTeam")
+  bowlingInnings Innings[] @relation("BowlingTeam")
+
+  @@unique([countryId, name])
+  @@index([countryId])
+}
+
+model Player {
+  id          String   @id @default(cuid()) @db.VarChar(30)
+  fullName    String   @db.VarChar(120)
+  displayName String?  @db.VarChar(80)
+  teamId      String?  @db.VarChar(30)
+  countryId   String?  @db.VarChar(30)
+  role        PlayerRole @default(BATTER)
+  createdAt   DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt   DateTime @updatedAt @db.Timestamptz(6)
+
+  team          Team?   @relation(fields: [teamId], references: [id], onDelete: SetNull)
+  country       Country? @relation(fields: [countryId], references: [id], onDelete: SetNull)
+  battingBalls  Ball[]  @relation("Batter")
+  nonStrikerBalls Ball[] @relation("NonStriker")
+  bowlingBalls  Ball[]  @relation("Bowler")
+  dismissedIn   Ball[]  @relation("DismissedPlayer")
+  fieldedIn     Ball[]  @relation("Fielder")
+
+  @@index([teamId])
+  @@index([countryId])
+  @@index([fullName])
+}
+
+model SimulatorLease {
+  matchId   String   @id @db.VarChar(30)
+  ownerId   String   @db.VarChar(80)
+  leaseUntil DateTime @db.Timestamptz(6)
+  updatedAt DateTime @updatedAt @db.Timestamptz(6)
+
+  match Match @relation(fields: [matchId], references: [id], onDelete: Cascade)
+
+  @@index([leaseUntil])
+}
+
+model Series {
+  id          String   @id @default(cuid()) @db.VarChar(30)
+  name        String   @db.VarChar(160)
+  season      String?  @db.VarChar(40)
+  countryId   String?  @db.VarChar(30)
+  startsAt    DateTime? @db.Timestamptz(6)
+  endsAt      DateTime? @db.Timestamptz(6)
+  createdAt   DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt   DateTime @updatedAt @db.Timestamptz(6)
+
+  country Country? @relation(fields: [countryId], references: [id], onDelete: SetNull)
+  matches Match[]
+
+  @@unique([name, season])
+  @@index([countryId])
+  @@index([startsAt])
+}
+
+model Match {
+  id                 String          @id @default(cuid()) @db.VarChar(30)
+  source             MatchSource
+  format             MatchFormat
+  status             MatchStatus     @default(SCHEDULED)
+  teamAId            String          @db.VarChar(30)
+  teamBId            String          @db.VarChar(30)
+  seriesId           String?         @db.VarChar(30)
+  venue              String          @db.VarChar(180)
+  scheduledStartAt   DateTime?       @db.Timestamptz(6)
+  startedAt          DateTime?       @db.Timestamptz(6)
+  completedAt        DateTime?       @db.Timestamptz(6)
+  tossWinnerTeamId   String?         @db.VarChar(30)
+  tossDecision       TossDecision?
+  currentInningsNumber Int?
+  resultType         MatchResultType?
+  winnerTeamId       String?         @db.VarChar(30)
+  resultSummary      String?         @db.VarChar(300)
+  nextBallSeq        Int             @default(1)
+  createdAt          DateTime        @default(now()) @db.Timestamptz(6)
+  updatedAt          DateTime        @updatedAt @db.Timestamptz(6)
+
+  teamA          Team     @relation("TeamA", fields: [teamAId], references: [id], onDelete: Restrict)
+  teamB          Team     @relation("TeamB", fields: [teamBId], references: [id], onDelete: Restrict)
+  series         Series?  @relation(fields: [seriesId], references: [id], onDelete: SetNull)
+  tossWinnerTeam Team?    @relation("TossWinner", fields: [tossWinnerTeamId], references: [id], onDelete: SetNull)
+  winnerTeam     Team?    @relation("MatchWinner", fields: [winnerTeamId], references: [id], onDelete: SetNull)
+  innings        Innings[]
+  simulatorLease SimulatorLease?
+  predictions     Prediction[]
+  chatMessages    ChatMessage[]
+  aiCommentaries  AiCommentary[]
+
+  @@index([status, scheduledStartAt])
+  @@index([source, status])
+  @@index([teamAId, scheduledStartAt])
+  @@index([teamBId, scheduledStartAt])
+  @@index([seriesId])
+}
+
+model Innings {
+  id                 String        @id @default(cuid()) @db.VarChar(30)
+  matchId            String        @db.VarChar(30)
+  inningsNumber      Int
+  battingTeamId      String        @db.VarChar(30)
+  bowlingTeamId      String        @db.VarChar(30)
+  status             InningsStatus @default(NOT_STARTED)
+  oversLimit         Int?
+  targetRuns         Int?
+  targetOvers        Int?
+  startedAt          DateTime?     @db.Timestamptz(6)
+  completedAt        DateTime?     @db.Timestamptz(6)
+  createdAt          DateTime      @default(now()) @db.Timestamptz(6)
+  updatedAt          DateTime      @updatedAt @db.Timestamptz(6)
+
+  match      Match  @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  battingTeam Team  @relation("BattingTeam", fields: [battingTeamId], references: [id], onDelete: Restrict)
+  bowlingTeam Team  @relation("BowlingTeam", fields: [bowlingTeamId], references: [id], onDelete: Restrict)
+  balls      Ball[]
+  predictions Prediction[]
+
+  @@unique([matchId, inningsNumber])
+  @@unique([matchId, id])
+  @@index([matchId, status])
+  @@index([battingTeamId])
+  @@index([bowlingTeamId])
+}
+
+model Prediction {
+  id          String           @id @default(cuid()) @db.VarChar(30)
+  userId      String           @db.VarChar(30)
+  matchId     String           @db.VarChar(30)
+  inningsId   String           @db.VarChar(30)
+  overIndex   Int
+  bucket      PredictionBucket
+  points      Int              @default(0)
+  status      PredictionStatus @default(PENDING)
+  submittedAt DateTime         @default(now()) @db.Timestamptz(6)
+  settledAt   DateTime?        @db.Timestamptz(6)
+
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  match   Match   @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  innings Innings @relation(fields: [inningsId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, inningsId, overIndex])
+  @@index([matchId, overIndex, status])
+  @@index([matchId, userId])
+}
+
+model ChatMessage {
+  id                 String               @id @default(cuid()) @db.VarChar(30)
+  matchId            String               @db.VarChar(30)
+  userId             String               @db.VarChar(30)
+  text               String               @db.VarChar(500)
+  moderationStatus   ChatModerationStatus
+  moderationCategory String?              @db.VarChar(40)
+  createdAt          DateTime             @default(now()) @db.Timestamptz(6)
+
+  match Match @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([matchId, moderationStatus, createdAt, id])
+  @@index([userId, createdAt])
+}
+
+model AiCommentary {
+  id            String             @id @default(cuid()) @db.VarChar(30)
+  matchId       String             @db.VarChar(30)
+  ballId        String             @unique @db.VarChar(30)
+  status        AiCommentaryStatus @default(PENDING)
+  text          String?            @db.VarChar(240)
+  source        AiContentSource?
+  attempts      Int                @default(0)
+  nextAttemptAt DateTime           @default(now()) @db.Timestamptz(6)
+  leaseUntil    DateTime?          @db.Timestamptz(6)
+  failureClass  String?            @db.VarChar(40)
+  supersededAt  DateTime?          @db.Timestamptz(6)
+  createdAt     DateTime           @default(now()) @db.Timestamptz(6)
+  updatedAt     DateTime           @updatedAt @db.Timestamptz(6)
+
+  match Match @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  ball  Ball  @relation(fields: [ballId], references: [id], onDelete: Cascade)
+
+  @@index([status, nextAttemptAt, createdAt])
+  @@index([matchId, status, createdAt])
+}
+
+model Ball {
+  id                String     @id @default(cuid()) @db.VarChar(30)
+  matchId           String     @db.VarChar(30)
+  inningsId         String     @db.VarChar(30)
+  seq               Int
+  overIndex         Int
+  deliveryIndex     Int
+  batterId          String?    @db.VarChar(30)
+  nonStrikerId      String?    @db.VarChar(30)
+  bowlerId          String?    @db.VarChar(30)
+  batterRuns        Int        @default(0)
+  extraType         ExtraType?
+  extraRuns         Int        @default(0)
+  totalRuns         Int
+  wicketType        WicketType?
+  dismissedPlayerId String?    @db.VarChar(30)
+  fielderId         String?    @db.VarChar(30)
+  legalDelivery     Boolean    @default(true)
+  occurredAt        DateTime   @default(now()) @db.Timestamptz(6)
+  recordedAt        DateTime   @default(now()) @db.Timestamptz(6)
+  sourceProvider    String?    @db.VarChar(80)
+  sourceEventId     String?    @db.VarChar(160)
+  sourceDetails     Json?      @db.JsonB
+  correctionOfId    String?    @unique @db.VarChar(30)
+  isVoided          Boolean    @default(false)
+
+  // The composite FK prevents a ball from claiming an innings in another match.
+  innings         Innings  @relation(fields: [matchId, inningsId], references: [matchId, id], onDelete: Cascade)
+  batter          Player?  @relation("Batter", fields: [batterId], references: [id], onDelete: SetNull)
+  nonStriker      Player?  @relation("NonStriker", fields: [nonStrikerId], references: [id], onDelete: SetNull)
+  bowler          Player?  @relation("Bowler", fields: [bowlerId], references: [id], onDelete: SetNull)
+  dismissedPlayer Player?  @relation("DismissedPlayer", fields: [dismissedPlayerId], references: [id], onDelete: SetNull)
+  fielder         Player?  @relation("Fielder", fields: [fielderId], references: [id], onDelete: SetNull)
+  correctionOf    Ball?    @relation("BallCorrections", fields: [correctionOfId], references: [id], onDelete: Restrict)
+  correction      Ball?    @relation("BallCorrections")
+  aiCommentary    AiCommentary?
+
+  @@unique([matchId, seq])
+  @@unique([matchId, sourceProvider, sourceEventId])
+  @@index([inningsId, seq])
+  @@index([inningsId, overIndex, deliveryIndex])
+  @@index([batterId])
+  @@index([bowlerId])
 }

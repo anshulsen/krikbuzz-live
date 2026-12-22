@@ -1,0 +1,211 @@
+import assert from "node:assert/strict";
+import { createServer, type Server } from "node:http";
+import { describe, it } from "node:test";
+import express from "express";
+import { SignJWT } from "jose";
+import { persistDelivery } from "../src/cricket/persistence.js";
+import { calculateOver } from "../src/cricket/scoring.js";
+import type { DeliveryCommand, PersistedDelivery } from "../src/cricket/types.js";
+import { createPredictionsRouter } from "../src/routes/predictions.js";
+import { PredictionRequestError, rankLeaderboard, type LeaderboardRow, type PredictionInput, type PredictionRepository } from "../src/predictions/repository.js";
+import { scorePrediction, settlePredictionsInTransaction, type StoredPredictionBucket } from "../src/predictions/settlement.js";
+
+const secret = "m4-test-only-secret-32-characters-long";
+const key = new TextEncoder().encode(secret);
+async function token(role: "FAN" | "ADMIN", id = `${role.toLowerCase()}-1`) {
+  return new SignJWT({ role }).setProtectedHeader({ alg: "HS256" }).setSubject(id)
+    .setIssuer("krikbuzz-live").setAudience("krikbuzz-live-api").setExpirationTime("1h").sign(key);
+}
+const input: PredictionInput = { userId: "fan-1", matchId: "m1", inningsNumber: 1, overIndex: 12, bucket: "6-10" };
+
+class MemoryPredictions implements PredictionRepository {
+  matches = new Set(["m1", "m2"]);
+  innings = new Map<string, { status: "NOT_STARTED" | "IN_PROGRESS" | "COMPLETED"; limit: number }>([["m1:1", { status: "IN_PROGRESS", limit: 20 }], ["m1:2", { status: "NOT_STARTED", limit: 20 }], ["m2:1", { status: "IN_PROGRESS", limit: 20 }]]);
+  started = new Set<string>();
+  predictions: Array<PredictionInput & { id: string; points: number; storedBucket: StoredPredictionBucket; submittedAt: Date }> = [];
+  names = new Map([["fan-1", "Casey"], ["fan-2", "Ari"], ["fan-3", "Blair"]]);
+  private lockTail: Promise<void> = Promise.resolve();
+  private async locked<T>(work: () => T | Promise<T>): Promise<T> {
+    const previous = this.lockTail;
+    let unlock!: () => void;
+    this.lockTail = new Promise<void>((resolve) => { unlock = resolve; });
+    await previous;
+    try { return await work(); } finally { unlock(); }
+  }
+  async markStarted(matchId: string, inningsNumber: number, overIndex: number) {
+    return this.locked(() => { this.started.add(`${matchId}:${inningsNumber}:${overIndex}`); });
+  }
+  async submit(value: PredictionInput) {
+    if (!this.matches.has(value.matchId)) throw new PredictionRequestError("MATCH_NOT_FOUND");
+    return this.locked(() => {
+      const innings = this.innings.get(`${value.matchId}:${value.inningsNumber}`);
+      if (!innings) throw new PredictionRequestError("INNINGS_NOT_FOUND");
+      if (innings.status === "COMPLETED") throw new PredictionRequestError("INNINGS_COMPLETED");
+      if (value.overIndex >= innings.limit) throw new PredictionRequestError("OVER_OUT_OF_RANGE");
+      const overKey = `${value.matchId}:${value.inningsNumber}:${value.overIndex}`;
+      if (this.started.has(overKey)) throw new PredictionRequestError("OVER_STARTED");
+      if (this.predictions.some((prediction) => prediction.userId === value.userId && prediction.matchId === value.matchId && prediction.inningsNumber === value.inningsNumber && prediction.overIndex === value.overIndex)) throw new PredictionRequestError("DUPLICATE_PREDICTION");
+      const storedBucket: StoredPredictionBucket = value.bucket === "0-5" ? "ZERO_TO_FIVE" : value.bucket === "6-10" ? "SIX_TO_TEN" : "ELEVEN_PLUS";
+      const saved = { ...value, id: `prediction-${this.predictions.length + 1}`, points: 0, storedBucket, submittedAt: new Date() };
+      this.predictions.push(saved);
+      return { id: saved.id, inningsId: `innings-${value.inningsNumber}`, overIndex: value.overIndex, bucket: storedBucket, points: 0, status: "PENDING", submittedAt: saved.submittedAt };
+    });
+  }
+  async leaderboard(matchId: string): Promise<LeaderboardRow[] | null> {
+    if (!this.matches.has(matchId)) return null;
+    const sums = new Map<string, number>();
+    for (const prediction of this.predictions.filter((row) => row.matchId === matchId)) sums.set(prediction.userId, (sums.get(prediction.userId) ?? 0) + prediction.points);
+    return rankLeaderboard([...sums].map(([userId, points]) => ({ userId, points })), [...sums.keys()].map((id) => ({ id, name: this.names.get(id) ?? "Unknown fan" })));
+  }
+}
+
+async function startApi(repository = new MemoryPredictions()) {
+  const app = express(); app.use(express.json()); app.use("/api", createPredictionsRouter(repository, secret));
+  const server: Server = createServer(app); await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address() as { port: number };
+  return { repository, request: async (path: string, role?: "FAN" | "ADMIN", id?: string, body?: unknown) => fetch(`http://127.0.0.1:${address.port}${path}`, { method: body === undefined ? "GET" : "POST", headers: { ...(role ? { authorization: `Bearer ${await token(role, id)}` } : {}), ...(body === undefined ? {} : { "content-type": "application/json" }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }), close: () => new Promise<void>((resolve) => server.close(() => resolve())) };
+}
+
+describe("prediction API", () => {
+  it("accepts one authenticated FAN prediction and maps the UI over to zero-based storage", async () => {
+    const api = await startApi();
+    try {
+      const response = await api.request("/api/matches/m1/predictions", "FAN", "fan-1", { innings: 1, over: 12, bucket: "6-10" });
+      const body = await response.json() as { prediction: { over: number; bucket: string; status: string } };
+      assert.equal(response.status, 201); assert.equal(body.prediction.over, 12); assert.equal(body.prediction.bucket, "6-10"); assert.equal(body.prediction.status, "PENDING");
+    } finally { await api.close(); }
+  });
+  it("requires authentication and FAN role", async () => {
+    const api = await startApi();
+    try {
+      assert.equal((await api.request("/api/matches/m1/predictions", undefined, undefined, { innings: 1, over: 0, bucket: "0-5" })).status, 401);
+      assert.equal((await api.request("/api/matches/m1/predictions", "ADMIN", undefined, { innings: 1, over: 0, bucket: "0-5" })).status, 403);
+    } finally { await api.close(); }
+  });
+  it("rejects invalid buckets, matches, innings, duplicates and started overs", async () => {
+    const api = await startApi();
+    try {
+      assert.equal((await api.request("/api/matches/m1/predictions", "FAN", "fan-1", { innings: 1, over: 0, bucket: "7-9" })).status, 400);
+      assert.equal((await api.request("/api/matches/missing/predictions", "FAN", "fan-1", { innings: 1, over: 0, bucket: "0-5" })).status, 404);
+      assert.equal((await api.request("/api/matches/m1/predictions", "FAN", "fan-1", { innings: 3, over: 0, bucket: "0-5" })).status, 404);
+      assert.equal((await api.request("/api/matches/m1/predictions", "FAN", "fan-1", { innings: 1, over: 0, bucket: "0-5" })).status, 201);
+      assert.equal((await api.request("/api/matches/m1/predictions", "FAN", "fan-1", { innings: 1, over: 0, bucket: "6-10" })).status, 409);
+      await api.repository.markStarted("m1", 1, 1);
+      assert.equal((await api.request("/api/matches/m1/predictions", "FAN", "fan-2", { innings: 1, over: 1, bucket: "0-5" })).status, 409);
+    } finally { await api.close(); }
+  });
+  it("serializes a first-ball race with prediction submission", async () => {
+    const deliveryWins = new MemoryPredictions();
+    const delivery = deliveryWins.markStarted("m1", 1, 4);
+    const request = deliveryWins.submit({ ...input, overIndex: 4 });
+    await delivery;
+    await assert.rejects(request, (error: unknown) => error instanceof PredictionRequestError && error.code === "OVER_STARTED");
+    const predictionWins = new MemoryPredictions();
+    const accepted = predictionWins.submit({ ...input, overIndex: 4 });
+    const firstBall = predictionWins.markStarted("m1", 1, 4);
+    await accepted; await firstBall;
+    await assert.rejects(predictionWins.submit({ ...input, userId: "fan-2", overIndex: 4 }), (error: unknown) => error instanceof PredictionRequestError && error.code === "OVER_STARTED");
+  });
+  it("requires auth for leaderboard and isolates totals to the requested match", async () => {
+    const api = await startApi();
+    try {
+      assert.equal((await api.request("/api/matches/m1/leaderboard")).status, 401);
+      api.repository.predictions.push({ ...input, id: "p1", points: 10, storedBucket: "SIX_TO_TEN", submittedAt: new Date() });
+      api.repository.predictions.push({ ...input, id: "p2", userId: "fan-2", points: 10, storedBucket: "SIX_TO_TEN", submittedAt: new Date() });
+      api.repository.predictions.push({ ...input, id: "p3", matchId: "m2", userId: "fan-3", points: 20, storedBucket: "ELEVEN_PLUS", submittedAt: new Date() });
+      const response = await api.request("/api/matches/m1/leaderboard", "FAN");
+      const body = await response.json() as { leaderboard: LeaderboardRow[] };
+      assert.equal(response.status, 200); assert.deepEqual(body.leaderboard, [{ displayName: "Ari", points: 10, rank: 1 }, { displayName: "Casey", points: 10, rank: 2 }]);
+      assert.equal(JSON.stringify(body).includes("email"), false); assert.equal((await api.request("/api/matches/missing/leaderboard", "FAN")).status, 404);
+    } finally { await api.close(); }
+  });
+});
+
+describe("prediction scoring and idempotent settlement", () => {
+  it("scores exact, adjacent, and non-adjacent buckets", () => {
+    assert.equal(scorePrediction("ZERO_TO_FIVE", 5), 10);
+    assert.equal(scorePrediction("ZERO_TO_FIVE", 6), 3);
+    assert.equal(scorePrediction("ZERO_TO_FIVE", 11), 0);
+    assert.equal(scorePrediction("SIX_TO_TEN", 11), 3);
+    assert.equal(scorePrediction("ELEVEN_PLUS", 8), 3);
+  });
+  it("includes extras in over totals", () => {
+    const balls: PersistedDelivery[] = [
+      { id: "w", matchId: "m", inningsId: "i", seq: 1, overIndex: 0, deliveryIndex: 1, batterId: "a", nonStrikerId: "b", bowlerId: "c", batterRuns: 0, extraType: "WIDE", extraRuns: 2, totalRuns: 2, wicketType: null, dismissedPlayerId: null, fielderId: null, legalDelivery: false, correctionOfId: null, isVoided: false },
+      { id: "b", matchId: "m", inningsId: "i", seq: 2, overIndex: 0, deliveryIndex: 2, batterId: "a", nonStrikerId: "b", bowlerId: "c", batterRuns: 4, extraType: null, extraRuns: 0, totalRuns: 4, wicketType: null, dismissedPlayerId: null, fielderId: null, legalDelivery: true, correctionOfId: null, isVoided: false },
+    ];
+    assert.equal(calculateOver(balls, 0).totalRuns, 6);
+    assert.equal(scorePrediction("SIX_TO_TEN", calculateOver(balls, 0).totalRuns), 10);
+  });
+  it("settles pending predictions once and ignores retries", async () => {
+    let status = "PENDING"; let points = 0;
+    const tx: any = { prediction: {
+      async findMany() { return status === "PENDING" ? [{ id: "p", bucket: "SIX_TO_TEN" }] : []; },
+      async updateMany({ where, data }: any) { if (where.status !== status || status !== "PENDING") return { count: 0 }; status = data.status; points = data.points; return { count: 1 }; },
+    } };
+    assert.equal(await settlePredictionsInTransaction(tx, { matchId: "m", inningsId: "i", overIndex: 0, actualRuns: 9 }), 1);
+    assert.equal(await settlePredictionsInTransaction(tx, { matchId: "m", inningsId: "i", overIndex: 0, actualRuns: 9 }), 0);
+    assert.equal(points, 10);
+  });
+  it("breaks leaderboard ties deterministically by display name", () => {
+    assert.deepEqual(rankLeaderboard([{ userId: "z", points: 10 }, { userId: "a", points: 10 }, { userId: "b", points: 5 }], [{ id: "z", name: "Zoe" }, { id: "a", name: "Amy" }, { id: "b", name: "Bea" }]), [
+      { displayName: "Amy", points: 10, rank: 1 }, { displayName: "Zoe", points: 10, rank: 2 }, { displayName: "Bea", points: 5, rank: 3 },
+    ]);
+  });
+});
+
+function persisted(seq: number, overIndex = 0, extra: Partial<PersistedDelivery> = {}): PersistedDelivery {
+  return { id: `old-${seq}`, matchId: "m", inningsId: "i", seq, overIndex, deliveryIndex: seq, batterId: "a", nonStrikerId: "b", bowlerId: "c", batterRuns: 0, extraType: null, extraRuns: 0, totalRuns: 0, wicketType: null, dismissedPlayerId: null, fielderId: null, legalDelivery: true, correctionOfId: null, isVoided: false, ...extra };
+}
+function delivery(overrides: Partial<DeliveryCommand> = {}): DeliveryCommand {
+  return { matchId: "m", inningsId: "i", overIndex: 0, deliveryIndex: 6, batterId: "a", nonStrikerId: "b", bowlerId: "c", batterRuns: 0, extraType: null, extraRuns: 0, totalRuns: 0, wicketType: null, dismissedPlayerId: null, fielderId: null, legalDelivery: true, correctionOfId: null, isVoided: false, ...overrides };
+}
+function fakePersistenceDb(options: { existing?: PersistedDelivery[]; targetRuns?: number | null; pending?: Array<{ id: string; bucket: StoredPredictionBucket }>; fail?: boolean } = {}) {
+  const existing = options.existing ?? []; let saved: PersistedDelivery | undefined; let nextCall = 0;
+  const pending = new Map((options.pending ?? []).map((row) => [row.id, { ...row, status: "PENDING" as string, points: 0 }]));
+  const innings = { id: "i", inningsNumber: 1, status: "IN_PROGRESS", oversLimit: 20, targetRuns: options.targetRuns ?? null, startedAt: new Date(), completedAt: null, battingTeamId: "team-a" };
+  const tx: any = {
+    async $queryRaw() { return [{ id: "i" }]; },
+    match: { async update() { nextCall += 1; return nextCall === 1 ? { nextBallSeq: existing.length + 2, status: "LIVE", format: "T20", teamAId: "team-a", teamBId: "team-b", startedAt: null } : {}; } },
+    innings: { async findFirst() { return innings; }, async update() {}, async findMany() { return [{ ...innings, balls: [...existing, saved] }]; } },
+    ball: {
+      async create({ data }: any) { if (options.fail) throw new Error("write failed"); saved = { ...data, id: `new-${data.seq}` }; return saved; },
+      async findMany({ where }: any) { return [...existing, saved].filter((ball) => !!ball && (where.overIndex === undefined || ball.overIndex === where.overIndex)); },
+    },
+    prediction: {
+      async findMany() { return [...pending.values()].filter((row) => row.status === "PENDING"); },
+      async updateMany({ where, data }: any) { const row = pending.get(where.id); if (!row || row.status !== where.status) return { count: 0 }; Object.assign(row, data); return { count: 1 }; },
+    },
+  };
+  let committed = false;
+  const db: any = { async $transaction(callback: (tx: any) => Promise<unknown>) { const result = await callback(tx); committed = true; return result; } };
+  return { db, pending, isCommitted: () => committed };
+}
+
+describe("prediction settlement from persisted innings state", () => {
+  it("does not settle after six physical attempts when only five are legal", async () => {
+    const prior = [...Array.from({ length: 5 }, (_, index) => persisted(index + 1)), persisted(6, 0, { legalDelivery: false, extraType: "WIDE", extraRuns: 1, totalRuns: 1 })];
+    const store = fakePersistenceDb({ existing: prior, pending: [{ id: "p", bucket: "SIX_TO_TEN" }] });
+    let settlement: unknown;
+    await persistDelivery(store.db, delivery({ deliveryIndex: 7, legalDelivery: false, extraType: "WIDE", extraRuns: 1, totalRuns: 1 }), { onPredictionsSettled: (event) => { settlement = event; } });
+    assert.equal(settlement, undefined);
+    assert.equal(store.pending.get("p")?.status, "PENDING");
+  });
+  it("settles on six legal balls and publishes results only after commit", async () => {
+    const prior = Array.from({ length: 5 }, (_, index) => persisted(index + 1));
+    const store = fakePersistenceDb({ existing: prior, pending: [{ id: "p", bucket: "ZERO_TO_FIVE" }] });
+    const publications: string[] = [];
+    await persistDelivery(store.db, delivery({ batterRuns: 4, totalRuns: 4 }), {
+      onCommitted: () => { assert.equal(store.isCommitted(), true); publications.push("ball"); },
+      onPredictionsSettled: (event) => { assert.equal(store.isCommitted(), true); publications.push(`${event.type}:${event.actualRuns}`); },
+    });
+    assert.deepEqual(publications, ["ball", "leaderboard_update:4"]);
+    assert.equal(store.pending.get("p")?.points, 10);
+  });
+  it("settles an unfinished over when target completion ends the innings", async () => {
+    const store = fakePersistenceDb({ targetRuns: 1, pending: [{ id: "p", bucket: "ZERO_TO_FIVE" }] });
+    let result: { actualRuns: number; settledCount: number } | undefined;
+    await persistDelivery(store.db, delivery({ batterRuns: 1, totalRuns: 1 }), { onPredictionsSettled: (event) => { result = event; } });
+    assert.equal(result?.actualRuns, 1); assert.equal(result?.settledCount, 1);
+  });
+});

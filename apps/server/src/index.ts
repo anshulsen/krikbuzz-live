@@ -2,9 +2,26 @@ import { env } from "./config/env.js";
 import cors from "cors";
 import express from "express";
 import helmet from "helmet";
+import { createServer } from "node:http";
 import type { AuthRepository, UserRecord } from "./auth/types.js";
 import { prisma } from "./lib/prisma.js";
 import { createAuthRouter } from "./routes/auth.js";
+import { createDemoLifecycle, initializeDemoInfrastructure } from "./cricket/demo-lifecycle.js";
+import { createMatchesRouter } from "./routes/matches.js";
+import { PrismaMatchData } from "./realtime/match-data.js";
+import { MatchHub } from "./realtime/match-hub.js";
+import { installMatchWebSocket } from "./realtime/websocket.js";
+import { PrismaPredictionRepository } from "./predictions/repository.js";
+import { createPredictionsRouter } from "./routes/predictions.js";
+import { PrismaChatRepository } from "./chat/repository.js";
+import { GeminiChatModerator } from "./chat/moderation.js";
+import { createChatRouter } from "./routes/chat.js";
+import { GeminiJsonClient } from "./ai/gemini.js";
+import { AskMatchService } from "./ai/ask.js";
+import { PrismaCommentaryRepository } from "./ai/commentary-repository.js";
+import { CommentaryWorker } from "./ai/commentary-worker.js";
+import { createAiRouter } from "./routes/ai.js";
+import { PrismaAiFacts } from "./ai/facts.js";
 
 const app = express();
 
@@ -18,6 +35,22 @@ const authRepository: AuthRepository = {
 };
 
 app.use("/api/auth", createAuthRouter(authRepository, env.JWT_SECRET));
+const matchData = new PrismaMatchData(prisma);
+const matchHub = new MatchHub(matchData);
+app.use("/api/matches", createMatchesRouter(matchData));
+app.use("/api", createPredictionsRouter(new PrismaPredictionRepository(prisma), env.JWT_SECRET));
+const chatRepository = new PrismaChatRepository(prisma, (event) => matchHub.publish(event));
+const chatModerator = new GeminiChatModerator(env.GEMINI_API_KEY, env.GEMINI_MODERATION_MODEL, env.AI_MODERATION_TIMEOUT_MS);
+app.use("/api", createChatRouter(chatRepository, chatModerator, env.JWT_SECRET));
+const gemini = new GeminiJsonClient(env.GEMINI_API_KEY, env.GEMINI_MODERATION_MODEL, env.AI_MODERATION_TIMEOUT_MS);
+const commentaryRepository = new PrismaCommentaryRepository(prisma, (event) => matchHub.publish(event));
+const aiFacts = new PrismaAiFacts(prisma);
+const commentaryWorker = new CommentaryWorker(commentaryRepository, aiFacts, gemini, {
+  concurrency: env.AI_COMMENTARY_CONCURRENCY,
+  pollMs: env.AI_COMMENTARY_POLL_MS,
+  maxAttempts: env.AI_COMMENTARY_MAX_ATTEMPTS,
+});
+app.use("/api", createAiRouter(new AskMatchService(aiFacts, gemini), commentaryRepository, env.JWT_SECRET));
 
 app.get("/api/health", (_request, response) => {
   response.status(200).json({ status: "ok" });
@@ -54,13 +87,35 @@ app.use((error: unknown, _request: express.Request, response: express.Response, 
   return response.status(500).json({ error: { message: "Internal server error", code: "INTERNAL_ERROR" } });
 });
 
-const server = app.listen(env.PORT, () => {
+const server = createServer(app);
+const matchWebSocket = installMatchWebSocket(server, matchData, matchHub);
+server.listen(env.PORT, () => {
   console.log(`Krikbuzz API listening on port ${env.PORT}`);
+  commentaryWorker.start();
+  const demoLifecycle = createDemoLifecycle(prisma, env.DEMO_DELIVERY_DELAY_MS, (event) => {
+    matchHub.publish(event);
+    commentaryWorker.enqueue();
+  });
+  void initializeDemoInfrastructure(prisma, demoLifecycle).then(({ match, created, started }) => {
+    console.info("Demo match infrastructure ready", { matchId: match.id, created, simulatorStarted: started });
+  }).catch((error) => {
+    console.error("Demo match infrastructure initialization failed", { name: error instanceof Error ? error.name : "UnknownError" });
+  });
+  activeDemoLifecycle = demoLifecycle;
 });
 
+let activeDemoLifecycle: ReturnType<typeof createDemoLifecycle> | undefined;
+let shuttingDown = false;
 const shutdown = () => {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  matchWebSocket.close();
   server.close(() => {
-    void prisma.$disconnect().finally(() => process.exit(0));
+    void (async () => {
+      await activeDemoLifecycle?.stop("shutdown");
+      await commentaryWorker.stop();
+      await prisma.$disconnect();
+    })().finally(() => process.exit(0));
   });
 };
 

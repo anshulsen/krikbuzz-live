@@ -1,0 +1,132 @@
+import assert from "node:assert/strict";
+import { createServer, type Server } from "node:http";
+import { describe, it } from "node:test";
+import express from "express";
+import { SignJWT } from "jose";
+import { createChatRouter } from "../src/routes/chat.js";
+import { ChatRequestError, PrismaChatRepository, type ChatMessageEvent } from "../src/chat/repository.js";
+import { GeminiChatModerator, moderateLocally, type ChatModerator, type ModerationResult } from "../src/chat/moderation.js";
+
+const secret = "m5-test-only-secret-32-characters-long";
+const key = new TextEncoder().encode(secret);
+async function token(role: "FAN" | "ADMIN", id = `${role.toLowerCase()}-1`) {
+  return new SignJWT({ role }).setProtectedHeader({ alg: "HS256" }).setSubject(id).setIssuer("krikbuzz-live").setAudience("krikbuzz-live-api").setExpirationTime("1h").sign(key);
+}
+const makeMessage = (id: string, matchId: string, userId: string, text: string): ChatMessageEvent["message"] => ({ id, user: { id: userId, displayName: userId }, text, createdAt: new Date(Date.now() + Number(id.slice(1))) });
+
+class MemoryChat {
+  matches = new Set(["m1", "m2"]);
+  rows: Array<{ matchId: string; userId: string; message: ChatMessageEvent["message"] }> = [];
+  published: ChatMessageEvent[] = [];
+  private tail: Promise<void> = Promise.resolve();
+  async matchExists(matchId: string) { return this.matches.has(matchId); }
+  async submit(input: { userId: string; matchId: string; text: string; approved: boolean; category: ModerationResult["category"] }) {
+    const previous = this.tail; let unlock!: () => void; this.tail = new Promise<void>((resolve) => { unlock = resolve; }); await previous;
+    try {
+      if (!this.matches.has(input.matchId)) throw new ChatRequestError("MATCH_NOT_FOUND");
+      if (this.rows.filter((row) => row.userId === input.userId && Date.now() - row.message.createdAt.getTime() < 10_000).length >= 5) throw new ChatRequestError("RATE_LIMITED");
+      const message = makeMessage(`c${this.rows.length + 1}`, input.matchId, input.userId, input.approved ? input.text : "[removed by moderation]");
+      this.rows.push({ matchId: input.matchId, userId: input.userId, message });
+      if (input.approved) this.published.push({ type: "chat_message", matchId: input.matchId, message });
+      return input.approved ? { approved: true as const, message } : { approved: false as const };
+    } finally { unlock(); }
+  }
+  async history(matchId: string, limit: number, cursor?: string) {
+    if (!this.matches.has(matchId)) return null;
+    const all = this.rows.filter((row) => row.matchId === matchId && !row.message.text.startsWith("[removed")).map((row) => row.message).sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
+    const before = cursor ? all.filter((message) => message.id === cursor)[0]?.createdAt : undefined;
+    if (cursor && !before) throw new ChatRequestError("CURSOR_INVALID");
+    const eligible = before ? all.filter((message) => message.createdAt < before) : all;
+    const page = eligible.slice(-limit);
+    return { messages: page, nextCursor: eligible.length > limit ? page[0]?.id ?? null : null };
+  }
+}
+
+async function startApi(repository = new MemoryChat(), moderator: ChatModerator = { moderate: async () => ({ approved: true, category: "NONE", source: "local_fallback" }) }) {
+  const app = express(); app.use(express.json()); app.use("/api", createChatRouter(repository, moderator, secret));
+  const server: Server = createServer(app); await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address() as { port: number };
+  return { repository, request: async (path: string, role?: "FAN" | "ADMIN", id?: string, body?: unknown) => fetch(`http://127.0.0.1:${address.port}${path}`, { method: body === undefined ? "GET" : "POST", headers: { ...(role ? { authorization: `Bearer ${await token(role, id)}` } : {}), ...(body === undefined ? {} : { "content-type": "application/json" }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }), close: () => new Promise<void>((resolve) => server.close(() => resolve())) };
+}
+
+describe("fan chat API", () => {
+  it("persists approved messages and returns them, with authentication and FAN role enforced", async () => {
+    const api = await startApi();
+    try {
+      assert.equal((await api.request("/api/matches/m1/chat", undefined, undefined, { text: "What a shot!" })).status, 401);
+      assert.equal((await api.request("/api/matches/m1/chat", "ADMIN", undefined, { text: "What a shot!" })).status, 403);
+      const response = await api.request("/api/matches/m1/chat", "FAN", "f1", { text: "What a shot!" });
+      assert.equal(response.status, 201); assert.equal(api.repository.rows.length, 1); assert.equal(api.repository.published.length, 1);
+      assert.equal(api.repository.published[0].message.text, "What a shot!");
+    } finally { await api.close(); }
+  });
+  it("rejects invalid, oversized, abusive, and unknown-match messages without exposing rejected text", async () => {
+    const moderator: ChatModerator = { moderate: async (text) => text === "abuse" ? { approved: false, category: "ABUSE", source: "ai" } : { approved: true, category: "NONE", source: "ai" } };
+    const api = await startApi(new MemoryChat(), moderator);
+    try {
+      assert.equal((await api.request("/api/matches/m1/chat", "FAN", "f1", { text: " " })).status, 400);
+      assert.equal((await api.request("/api/matches/m1/chat", "FAN", "f1", { text: "x".repeat(501) })).status, 400);
+      assert.equal((await api.request("/api/matches/missing/chat", "FAN", "f1", { text: "hello" })).status, 404);
+      const rejected = await api.request("/api/matches/m1/chat", "FAN", "f1", { text: "abuse" });
+      assert.equal(rejected.status, 422); assert.equal(JSON.stringify(await rejected.json()).includes("abuse"), false);
+      assert.equal(api.repository.published.length, 0);
+    } finally { await api.close(); }
+  });
+  it("enforces the rolling limit atomically for sequential and concurrent requests", async () => {
+    const api = await startApi();
+    try {
+      for (let i = 0; i < 5; i++) assert.equal((await api.request("/api/matches/m1/chat", "FAN", "f1", { text: `message ${i}` })).status, 201);
+      assert.equal((await api.request("/api/matches/m1/chat", "FAN", "f1", { text: "sixth" })).status, 429);
+    } finally { await api.close(); }
+    const concurrent = await startApi();
+    try {
+      const responses = await Promise.all(Array.from({ length: 10 }, (_, index) => concurrent.request("/api/matches/m1/chat", "FAN", "f2", { text: `message ${index}` })));
+      assert.equal(responses.filter((response) => response.status === 201).length, 5);
+      assert.equal(responses.filter((response) => response.status === 429).length, 5);
+    } finally { await concurrent.close(); }
+  });
+  it("isolates and paginates chronological history for disconnected viewers", async () => {
+    const api = await startApi();
+    try {
+      for (let i = 0; i < 3; i++) await api.request("/api/matches/m1/chat", "FAN", `f${i}`, { text: `one-${i}` });
+      await api.request("/api/matches/m2/chat", "FAN", "other", { text: "other match" });
+      const response = await api.request("/api/matches/m1/chat?limit=2");
+      const page = await response.json() as { messages: Array<{ text: string }>; nextCursor: string };
+      assert.deepEqual(page.messages.map((row) => row.text), ["one-1", "one-2"]); assert.ok(page.nextCursor);
+      const previous = await api.request(`/api/matches/m1/chat?limit=2&cursor=${page.nextCursor}`);
+      assert.deepEqual(((await previous.json()) as { messages: Array<{ text: string }> }).messages.map((row) => row.text), ["one-0"]);
+    } finally { await api.close(); }
+  });
+});
+
+describe("chat moderation", () => {
+  it("allows normal cricket banter and blocks explicit local fallback matches", () => {
+    assert.equal(moderateLocally("That bowler murdered the ball, what a killer shot").approved, true);
+    assert.equal(moderateLocally("I will kill you after the match").category, "THREAT");
+    assert.equal(moderateLocally("you are a fucking worthless idiot").category, "ABUSE");
+  });
+  it("uses a conservative local fallback when Gemini times out", async () => {
+    const timeoutFetch = (async () => { const error = new Error("timeout"); error.name = "TimeoutError"; throw error; }) as typeof fetch;
+    const moderator = new GeminiChatModerator("test-key", "test-model", 250, timeoutFetch);
+    assert.equal((await moderator.moderate("I will kill you")).approved, false);
+    assert.equal((await moderator.moderate("What a killer shot")).approved, true);
+  });
+});
+
+describe("chat persistence boundary", () => {
+  it("broadcasts only after commit and stores rejected outcomes with redacted content", async () => {
+    let committed = false; let savedText = ""; const published: ChatMessageEvent[] = [];
+    const tx = {
+      match: { findUnique: async () => ({ id: "m1" }) },
+      $queryRaw: async () => [{ id: "f1", count: 0 }],
+      chatMessage: { create: async ({ data }: { data: { text: string; moderationStatus: string; matchId: string; userId: string } }) => { savedText = data.text; return { id: "c1", matchId: data.matchId, text: data.text, createdAt: new Date(), user: { id: data.userId, name: "Fan" } }; } },
+    };
+    const db = { $transaction: async (work: (value: typeof tx) => Promise<unknown>) => { const result = await work(tx); committed = true; return result; } };
+    const repository = new PrismaChatRepository(db as never, (event) => { assert.equal(committed, true); published.push(event); });
+    await repository.submit({ userId: "f1", matchId: "m1", text: "Great shot", approved: true, category: "NONE" });
+    assert.equal(published.length, 1); assert.equal(savedText, "Great shot");
+    committed = false;
+    const rejected = await repository.submit({ userId: "f1", matchId: "m1", text: "private rejected text", approved: false, category: "ABUSE" });
+    assert.equal(rejected.approved, false); assert.equal(savedText, "[removed by moderation]"); assert.equal(published.length, 1);
+  });
+});

@@ -25,6 +25,8 @@ npm run dev:server
 
 `GET /api/health` returns `{ "status": "ok" }`. `GET /api/health/db` checks database availability separately.
 
+The cricket entities and source-independent scoring rules are documented in [docs/CRICKET_DOMAIN.md](docs/CRICKET_DOMAIN.md). M6 AI commentary and Ask the Match contracts are documented in [docs/AI_FEATURES.md](docs/AI_FEATURES.md).
+
 ## Authentication (M1)
 
 Signup accepts `name`, `email` and `password` at `POST /api/auth/signup`. Login accepts `email` and `password` at `POST /api/auth/login`. Both success responses contain `{ "token", "user" }`; the safe user object contains `id`, `name`, normalized `email`, `role`, `createdAt` and `updatedAt`. Password hashes are never returned.
@@ -54,9 +56,16 @@ Authentication tests use an in-memory repository and do not connect to or mutate
 ## Feature status
 
 - M1 authentication and role middleware: implemented.
-- M2–M7: not implemented yet.
+- M2.1 cricket domain schema and migration foundation: implemented.
+- M2.2 deterministic scoring projection and delivery validation: implemented and unit-tested. No-ball plus byes/leg-byes remains unsupported until extras receive a component breakdown field.
+- M2.3 T20 simulator and M2.4 demo match lifecycle: implemented and unit-tested.
+- M3 realtime match events and reconnect ball replay: implemented and unit-tested.
+- M4 predictions, settlement and leaderboard: implemented and unit-tested.
+- M5 fan chat, moderation and rate limiting: implemented and unit-tested.
+- M6 async AI commentary and fact-validated Ask the Match: implemented and unit-tested.
+- M7 moderation tooling: not implemented yet.
 - Prisma migration for the `User` model: applied. Runtime health check through `DATABASE_URL` still returns an initialization failure and needs follow-up before live signup/login can be verified against Supabase.
 
 ## AI usage
 
-AI usage will be documented here as product AI features are added.
+M5 uses Gemini for chat moderation with a local fallback. M6 uses Gemini to select backend fact IDs for commentary and Ask the Match; API answers are composed from persisted fact values, not free-form model text.
