@@ -3,6 +3,7 @@ import { z } from "zod";
 
 const envSchema = z.object({
   PORT: z.coerce.number().int().min(1).max(65535).default(5000),
+  JWT_SECRET: z.string().min(32),
   DATABASE_URL: z.string().url(),
   DIRECT_URL: z.string().url(),
 });
