@@ -8,7 +8,9 @@
   ],
   "scripts": {
     "dev": "npm run dev --workspace=web",
+    "dev:server": "npm --prefix apps/server run dev",
     "build": "npm run build --workspace=web",
+    "build:server": "npm --prefix apps/server run build",
     "lint": "npm run lint --workspace=web"
   }
 }
