@@ -10,6 +10,10 @@ const submitSchema = z.object({
   over: z.number().int().min(0),
   bucket: z.enum(API_BUCKETS),
 }).strict();
+const lookupSchema = z.object({
+  innings: z.string().regex(/^\d+$/).transform(Number).refine(Number.isSafeInteger).refine((value) => value >= 1),
+  over: z.string().regex(/^\d+$/).transform(Number).refine(Number.isSafeInteger).refine((value) => value >= 0),
+}).strict();
 
 function apiBucket(bucket: StoredPredictionBucket) {
   return bucket === "ZERO_TO_FIVE" ? "0-5" : bucket === "SIX_TO_TEN" ? "6-10" : "11+";
@@ -49,6 +53,20 @@ export function createPredictionsRouter(repository: PredictionRepository, jwtSec
       if (predictionError(response, error)) return;
       console.error("Prediction request failed", { name: error instanceof Error ? error.name : "UnknownError" });
       return response.status(500).json({ error: { code: "INTERNAL_ERROR", message: "Could not submit prediction" } });
+    }
+  });
+
+  router.get("/matches/:id/predictions", requireAuth(jwtSecret), requireRole("FAN"), async (request, response) => {
+    const matchId = matchIdSchema.safeParse(request.params.id);
+    const query = lookupSchema.safeParse(request.query);
+    if (!matchId.success || !query.success) return response.status(400).json({ error: { code: "VALIDATION_ERROR", message: "Provide an innings number and zero-based over" } });
+    try {
+      const result = await repository.getForUser(request.user!.id, matchId.data, query.data.innings, query.data.over);
+      if (!result.matchExists) return response.status(404).json({ error: { code: "MATCH_NOT_FOUND", message: "Match not found" } });
+      return response.status(200).json({ prediction: result.prediction });
+    } catch (error) {
+      console.error("Prediction lookup failed", { name: error instanceof Error ? error.name : "UnknownError" });
+      return response.status(500).json({ error: { code: "INTERNAL_ERROR", message: "Could not load prediction" } });
     }
   });
 

@@ -241,6 +241,22 @@ describe("50-client websocket latency", () => {
       assert.equal(await statusFor("/ws?matchId=missing&since=0"), 404);
     } finally { installed.close(); await new Promise<void>((resolve) => server.close(() => resolve())); }
   });
+  it("enforces the production browser-origin allowlist during WebSocket upgrade", async () => {
+    const source = new Source(); const server = createServer();
+    const installed = installMatchWebSocket(server, source, new MatchHub(source), { environment: "production", allowedOrigins: ["https://krikbuzz.example"] });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+    const statusFor = (origin: string) => new Promise<number>((resolve, reject) => {
+      const client = new WebSocket(`ws://127.0.0.1:${port}/ws?matchId=m&since=0`, { headers: { Origin: origin } });
+      client.once("unexpected-response", (_request, response) => { resolve(response.statusCode ?? 0); response.destroy(); });
+      client.once("open", () => { client.close(); resolve(101); });
+      client.once("error", (error) => { if (!client.listenerCount("unexpected-response")) reject(error); });
+    });
+    try {
+      assert.equal(await statusFor("https://krikbuzz.example"), 101);
+      assert.equal(await statusFor("https://untrusted.example"), 403);
+    } finally { installed.close(); await new Promise<void>((resolve) => server.close(() => resolve())); }
+  });
 });
 
 describe("viewer disconnect isolation", () => {

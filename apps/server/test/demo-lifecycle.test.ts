@@ -41,6 +41,7 @@ describe("demo match setup and lifecycle", () => {
   it("idempotently seeds four countries, four teams and 44 players", async () => {
     const store = seedDb(); await seedCricketCatalogue(store.db); await seedCricketCatalogue(store.db);
     assert.equal(store.countries.size, 4); assert.equal(store.teams.size, 4); assert.equal(store.players.size, 44);
+    assert.ok([...store.teams.values()].every((team) => team.kind === "NATIONAL"));
     assert.equal(store.players.get("player-ind-06").role, "WICKET_KEEPER");
   });
   it("creates the demo with India batting first and reuses it", async () => {

@@ -51,6 +51,13 @@ class MemoryPredictions implements PredictionRepository {
       return { id: saved.id, inningsId: `innings-${value.inningsNumber}`, overIndex: value.overIndex, bucket: storedBucket, points: 0, status: "PENDING", submittedAt: saved.submittedAt };
     });
   }
+  async getForUser(userId: string, matchId: string, inningsNumber: number, overIndex: number) {
+    if (!this.matches.has(matchId)) return { matchExists: false, prediction: null };
+    const row = this.predictions.find((prediction) => prediction.userId === userId && prediction.matchId === matchId && prediction.inningsNumber === inningsNumber && prediction.overIndex === overIndex);
+    if (!row) return { matchExists: true, prediction: null };
+    const bucket = row.storedBucket === "ZERO_TO_FIVE" ? "0-5" : row.storedBucket === "SIX_TO_TEN" ? "6-10" : "11+";
+    return { matchExists: true, prediction: { id: row.id, innings: inningsNumber, over: overIndex, bucket, points: row.points, status: "PENDING" as const, submittedAt: row.submittedAt, settledAt: null } };
+  }
   async leaderboard(matchId: string): Promise<LeaderboardRow[] | null> {
     if (!this.matches.has(matchId)) return null;
     const sums = new Map<string, number>();
@@ -80,6 +87,21 @@ describe("prediction API", () => {
     try {
       assert.equal((await api.request("/api/matches/m1/predictions", undefined, undefined, { innings: 1, over: 0, bucket: "0-5" })).status, 401);
       assert.equal((await api.request("/api/matches/m1/predictions", "ADMIN", undefined, { innings: 1, over: 0, bucket: "0-5" })).status, 403);
+    } finally { await api.close(); }
+  });
+  it("returns only the signed-in fan's saved prediction or null", async () => {
+    const api = await startApi();
+    try {
+      assert.equal((await api.request("/api/matches/m1/predictions?innings=1&over=12")).status, 401);
+      assert.equal((await api.request("/api/matches/m1/predictions?innings=1&over=12", "ADMIN")).status, 403);
+      await api.request("/api/matches/m1/predictions", "FAN", "fan-1", { innings: 1, over: 12, bucket: "6-10" });
+      const saved = await api.request("/api/matches/m1/predictions?innings=1&over=12", "FAN", "fan-1");
+      const privateView = await api.request("/api/matches/m1/predictions?innings=1&over=12", "FAN", "fan-2");
+      const missingMatch = await api.request("/api/matches/missing/predictions?innings=1&over=12", "FAN", "fan-1");
+      assert.equal(saved.status, 200); assert.equal((await saved.json() as any).prediction.bucket, "6-10");
+      assert.deepEqual((await privateView.json() as any).prediction, null);
+      assert.equal(missingMatch.status, 404);
+      assert.equal((await api.request("/api/matches/m1/predictions?innings=0&over=-1", "FAN", "fan-1")).status, 400);
     } finally { await api.close(); }
   });
   it("rejects invalid buckets, matches, innings, duplicates and started overs", async () => {

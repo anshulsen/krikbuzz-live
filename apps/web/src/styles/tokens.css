@@ -1,0 +1,37 @@
+:root {
+  color-scheme: dark;
+
+  --color-canvas: #171a18;
+  --color-surface: #202522;
+  --color-surface-raised: #2a302c;
+  --color-line: #3a423c;
+  --color-text-primary: #f2f2eb;
+  --color-text-secondary: #b2bbb2;
+  --color-text-muted: #89938b;
+  --color-action-lime: #c7f36b;
+  --color-highlight-amber: #f0b85b;
+  --color-wicket: #f0716c;
+
+  --font-body: Inter, Aptos, 'Segoe UI', system-ui, sans-serif;
+  --font-display: 'Barlow Condensed', 'Arial Narrow', sans-serif;
+  --font-score: 'Barlow Condensed', 'Arial Narrow', sans-serif;
+
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-6: 1.5rem;
+  --space-8: 2rem;
+  --space-10: 2.5rem;
+  --space-12: 3rem;
+  --space-16: 4rem;
+
+  --radius-control: 0.5rem;
+  --radius-panel: 0.75rem;
+  --radius-feature: 1rem;
+  --shadow-overlay: 0 12px 32px rgb(0 0 0 / 0.28);
+  --motion-fast: 120ms;
+  --motion-standard: 180ms;
+  --ease-standard: cubic-bezier(0.2, 0.7, 0.2, 1);
+  --content-max: 76rem;
+}

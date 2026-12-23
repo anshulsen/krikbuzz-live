@@ -11,6 +11,7 @@
     "dev:server": "npm --prefix apps/server run dev",
     "build": "npm run build --workspace=web",
     "build:server": "npm --prefix apps/server run build",
+    "verify:competition": "npm --prefix apps/server run verify:competition",
     "lint": "npm run lint --workspace=web"
   }
 }

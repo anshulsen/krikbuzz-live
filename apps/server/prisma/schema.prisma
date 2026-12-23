@@ -85,6 +85,12 @@ enum PlayerRole {
   BOWLER
 }
 
+enum TeamKind {
+  NATIONAL
+  FRANCHISE
+  DOMESTIC
+}
+
 enum PredictionBucket {
   ZERO_TO_FIVE
   SIX_TO_TEN
@@ -145,6 +151,7 @@ model Team {
   name      String   @db.VarChar(120)
   shortName String   @db.VarChar(20)
   countryId String?  @db.VarChar(30)
+  kind      TeamKind?
   createdAt DateTime @default(now()) @db.Timestamptz(6)
   updatedAt DateTime @updatedAt @db.Timestamptz(6)
 

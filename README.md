@@ -64,7 +64,8 @@ Authentication tests use an in-memory repository and do not connect to or mutate
 - M5 fan chat, moderation and rate limiting: implemented and unit-tested.
 - M6 async AI commentary and fact-validated Ask the Match: implemented and unit-tested.
 - M7 moderation tooling: not implemented yet.
-- Prisma migration for the `User` model: applied. Runtime health check through `DATABASE_URL` still returns an initialization failure and needs follow-up before live signup/login can be verified against Supabase.
+- Prisma migration history: seven migrations, including `Team.kind`, verified applied to the dedicated database. Windows Express startup still reports a Prisma TLS initialization failure; standalone query diagnostics succeeded, but full runtime verification remains outstanding. Linux runtime verification has not yet been performed.
+- Production API deployments must set `NODE_ENV=production` and an exact comma-separated `CORS_ORIGINS` allowlist; see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 
 ## AI usage
 

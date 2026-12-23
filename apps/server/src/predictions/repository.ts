@@ -10,8 +10,10 @@ export class PredictionRequestError extends Error {
 
 export type PredictionInput = { userId: string; matchId: string; inningsNumber: number; overIndex: number; bucket: ApiPredictionBucket };
 export type LeaderboardRow = { displayName: string; points: number; rank: number };
+export type UserPredictionRow = { id: string; innings: number; over: number; bucket: ApiPredictionBucket; points: number; status: "PENDING" | "SETTLED"; submittedAt: Date; settledAt: Date | null };
 export interface PredictionRepository {
   submit(input: PredictionInput): Promise<{ id: string; inningsId: string; overIndex: number; bucket: StoredPredictionBucket; points: number; status: string; submittedAt: Date }>;
+  getForUser(userId: string, matchId: string, inningsNumber: number, overIndex: number): Promise<{ matchExists: boolean; prediction: UserPredictionRow | null }>;
   leaderboard(matchId: string): Promise<LeaderboardRow[] | null>;
 }
 
@@ -52,6 +54,23 @@ export class PrismaPredictionRepository implements PredictionRepository {
       }
       throw error;
     }
+  }
+
+  async getForUser(userId: string, matchId: string, inningsNumber: number, overIndex: number) {
+    const match = await this.db.match.findUnique({ where: { id: matchId }, select: { id: true } });
+    if (!match) return { matchExists: false, prediction: null };
+    const innings = await this.db.innings.findUnique({ where: { matchId_inningsNumber: { matchId, inningsNumber } }, select: { id: true } });
+    if (!innings) return { matchExists: true, prediction: null };
+    const prediction = await this.db.prediction.findUnique({
+      where: { userId_inningsId_overIndex: { userId, inningsId: innings.id, overIndex } },
+      select: { id: true, overIndex: true, bucket: true, points: true, status: true, submittedAt: true, settledAt: true },
+    });
+    const bucket: ApiPredictionBucket | null = prediction ? (prediction.bucket === "ZERO_TO_FIVE" ? "0-5" : prediction.bucket === "SIX_TO_TEN" ? "6-10" : "11+") : null;
+    return { matchExists: true, prediction: prediction && bucket ? {
+      id: prediction.id, innings: inningsNumber, over: prediction.overIndex,
+      bucket,
+      points: prediction.points, status: prediction.status, submittedAt: prediction.submittedAt, settledAt: prediction.settledAt,
+    } : null };
   }
 
   async leaderboard(matchId: string) {

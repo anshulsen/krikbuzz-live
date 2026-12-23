@@ -1,10 +1,13 @@
 import { env } from "./config/env.js";
 import cors from "cors";
+import { corsOptions } from "./config/cors.js";
 import express from "express";
 import helmet from "helmet";
 import { createServer } from "node:http";
 import type { AuthRepository, UserRecord } from "./auth/types.js";
 import { prisma } from "./lib/prisma.js";
+import { prismaErrorDetails, prismaRuntimeMetadata } from "./lib/prisma-diagnostics.js";
+import { Prisma } from "./generated/prisma/client.js";
 import { createAuthRouter } from "./routes/auth.js";
 import { createDemoLifecycle, initializeDemoInfrastructure } from "./cricket/demo-lifecycle.js";
 import { createMatchesRouter } from "./routes/matches.js";
@@ -22,11 +25,13 @@ import { PrismaCommentaryRepository } from "./ai/commentary-repository.js";
 import { CommentaryWorker } from "./ai/commentary-worker.js";
 import { createAiRouter } from "./routes/ai.js";
 import { PrismaAiFacts } from "./ai/facts.js";
+import { PrismaDiscoveryRepository } from "./discovery/repository.js";
+import { createDiscoveryRouter } from "./routes/discovery.js";
 
 const app = express();
 
 app.use(helmet());
-app.use(cors());
+app.use(cors(corsOptions(env.CORS_ORIGINS, env.NODE_ENV)));
 app.use(express.json());
 
 const authRepository: AuthRepository = {
@@ -38,6 +43,7 @@ app.use("/api/auth", createAuthRouter(authRepository, env.JWT_SECRET));
 const matchData = new PrismaMatchData(prisma);
 const matchHub = new MatchHub(matchData);
 app.use("/api/matches", createMatchesRouter(matchData));
+app.use("/api", createDiscoveryRouter(new PrismaDiscoveryRepository(prisma)));
 app.use("/api", createPredictionsRouter(new PrismaPredictionRepository(prisma), env.JWT_SECRET));
 const chatRepository = new PrismaChatRepository(prisma, (event) => matchHub.publish(event));
 const chatModerator = new GeminiChatModerator(env.GEMINI_API_KEY, env.GEMINI_MODERATION_MODEL, env.AI_MODERATION_TIMEOUT_MS);
@@ -61,7 +67,6 @@ app.get("/api/health/db", async (_request, response) => {
     await prisma.$queryRaw`SELECT 1`;
     response.status(200).json({ status: "ok", database: "connected" });
   } catch (error) {
-    const databaseError = error as { name?: string; code?: string };
     const message = error instanceof Error ? error.message : "";
     const category = /ECONNREFUSED|connection refused|P1001|ETIMEDOUT|Can't reach database server|timed out/i.test(message)
       ? "network-or-host-unreachable"
@@ -71,9 +76,13 @@ app.get("/api/health/db", async (_request, response) => {
           ? "database-not-found"
           : "initialization-failed";
     console.error("Database health check failed", {
-      name: databaseError.name ?? "UnknownError",
-      code: databaseError.code ?? "none",
+      ...prismaErrorDetails(error),
       category,
+      nodeVersion: process.version,
+      prismaClientVersion: Prisma.prismaVersion.client,
+      engineType: "library",
+      engineResolution: process.env.PRISMA_QUERY_ENGINE_LIBRARY ?? "Prisma generated-client default resolution",
+      runtimeMetadata: prismaRuntimeMetadata(),
     });
     response.status(503).json({ status: "error", database: "unavailable" });
   }
@@ -88,7 +97,7 @@ app.use((error: unknown, _request: express.Request, response: express.Response, 
 });
 
 const server = createServer(app);
-const matchWebSocket = installMatchWebSocket(server, matchData, matchHub);
+const matchWebSocket = installMatchWebSocket(server, matchData, matchHub, { allowedOrigins: env.CORS_ORIGINS, environment: env.NODE_ENV });
 server.listen(env.PORT, () => {
   console.log(`Krikbuzz API listening on port ${env.PORT}`);
   commentaryWorker.start();
@@ -99,7 +108,12 @@ server.listen(env.PORT, () => {
   void initializeDemoInfrastructure(prisma, demoLifecycle).then(({ match, created, started }) => {
     console.info("Demo match infrastructure ready", { matchId: match.id, created, simulatorStarted: started });
   }).catch((error) => {
-    console.error("Demo match infrastructure initialization failed", { name: error instanceof Error ? error.name : "UnknownError" });
+    console.error("Demo match infrastructure initialization failed", {
+      ...prismaErrorDetails(error), nodeVersion: process.version,
+      prismaClientVersion: Prisma.prismaVersion.client, engineType: "library",
+      engineResolution: process.env.PRISMA_QUERY_ENGINE_LIBRARY ?? "Prisma generated-client default resolution",
+      runtimeMetadata: prismaRuntimeMetadata(),
+    });
   });
   activeDemoLifecycle = demoLifecycle;
 });

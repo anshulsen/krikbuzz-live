@@ -1,0 +1,3 @@
+CREATE TYPE "TeamKind" AS ENUM ('NATIONAL', 'FRANCHISE', 'DOMESTIC');
+
+ALTER TABLE "Team" ADD COLUMN "kind" "TeamKind";

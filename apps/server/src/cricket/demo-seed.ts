@@ -8,10 +8,10 @@ const countries = [
   { id: "country-rsa", name: "South Africa", code: "RSA" },
 ] as const;
 const teams = [
-  { id: "team-ind", name: "India", shortName: "IND", countryCode: "IND" },
-  { id: "team-aus", name: "Australia", shortName: "AUS", countryCode: "AUS" },
-  { id: "team-eng", name: "England", shortName: "ENG", countryCode: "ENG" },
-  { id: "team-rsa", name: "South Africa", shortName: "SA", countryCode: "RSA" },
+  { id: "team-ind", name: "India", shortName: "IND", countryCode: "IND", kind: "NATIONAL" },
+  { id: "team-aus", name: "Australia", shortName: "AUS", countryCode: "AUS", kind: "NATIONAL" },
+  { id: "team-eng", name: "England", shortName: "ENG", countryCode: "ENG", kind: "NATIONAL" },
+  { id: "team-rsa", name: "South Africa", shortName: "SA", countryCode: "RSA", kind: "NATIONAL" },
 ] as const;
 const squads: Record<string, Array<[string, Role]>> = {
   IND: [["Rohit Sharma","BATTER"],["Yashasvi Jaiswal","BATTER"],["Virat Kohli","BATTER"],["Suryakumar Yadav","BATTER"],["Hardik Pandya","ALL_ROUNDER"],["Rishabh Pant","WICKET_KEEPER"],["Ravindra Jadeja","ALL_ROUNDER"],["Axar Patel","ALL_ROUNDER"],["Jasprit Bumrah","BOWLER"],["Arshdeep Singh","BOWLER"],["Kuldeep Yadav","BOWLER"]],
@@ -33,8 +33,8 @@ export async function seedCricketCatalogue(db: PrismaClient) {
     const countryId = countryIds.get(team.countryCode)!;
     const existing = await db.team.findFirst({ where: { countryId, name: team.name }, select: { id: true } });
     const saved = existing
-      ? await db.team.update({ where: { id: existing.id }, data: { shortName: team.shortName } })
-      : await db.team.create({ data: { id: team.id, name: team.name, shortName: team.shortName, countryId } });
+      ? await db.team.update({ where: { id: existing.id }, data: { shortName: team.shortName, kind: team.kind } })
+      : await db.team.create({ data: { id: team.id, name: team.name, shortName: team.shortName, countryId, kind: team.kind } });
     teamIds.set(team.countryCode, saved.id);
   }
   for (const [code, players] of Object.entries(squads)) {
