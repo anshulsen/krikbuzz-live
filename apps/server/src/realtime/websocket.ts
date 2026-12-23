@@ -33,9 +33,10 @@ export function installMatchWebSocket(server: Server, source: MatchEventSource, 
     }
     try {
       if (!await source.matchExists(matchId)) return reject(socket, 404, "Match Not Found");
+      const persistedMatchId = await source.resolveMatchId?.(matchId) ?? source.canonicalMatchId?.(matchId) ?? matchId;
       wss.handleUpgrade(request, socket, head, (ws) => {
         wss.emit("connection", ws, request);
-        void hub.subscribe(ws, source.canonicalMatchId?.(matchId) ?? matchId, since);
+        void hub.subscribe(ws, persistedMatchId, since);
       });
     } catch (error) {
       console.error("WebSocket match connection failed", { name: error instanceof Error ? error.name : "UnknownError" });

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { PrismaClient } from "../generated/prisma/client.js";
 
 type Role = "BATTER" | "WICKET_KEEPER" | "ALL_ROUNDER" | "BOWLER";
@@ -20,6 +21,12 @@ const squads: Record<string, Array<[string, Role]>> = {
   RSA: [["Quinton de Kock","WICKET_KEEPER"],["Aiden Markram","ALL_ROUNDER"],["Reeza Hendricks","BATTER"],["Heinrich Klaasen","BATTER"],["David Miller","BATTER"],["Tristan Stubbs","BATTER"],["Marco Jansen","ALL_ROUNDER"],["Keshav Maharaj","BOWLER"],["Kagiso Rabada","BOWLER"],["Anrich Nortje","BOWLER"],["Tabraiz Shamsi","BOWLER"]],
 };
 export const DEMO_MATCH_ID = "krikbuzz-demo-t20";
+export const DEMO_MATCH_ALIAS = "demo";
+export const DEMO_CYCLE_ID_PREFIX = "krikbuzz-demo-c-";
+
+function newDemoCycleId() {
+  return `${DEMO_CYCLE_ID_PREFIX}${randomUUID().replaceAll("-", "").slice(0, 14)}`;
+}
 
 /** Idempotent, curated demo catalogue. Only deterministic seed IDs are updated. */
 export async function seedCricketCatalogue(db: PrismaClient) {
@@ -60,31 +67,59 @@ export async function ensureDemoMatch(db: PrismaClient) {
       throw new Error("The reserved demo match ID belongs to a different match configuration");
     }
   };
-  const existing = await db.match.findUnique({ where: { id: DEMO_MATCH_ID }, include: { innings: true } });
-  if (existing) {
-    validate(existing);
-    return { match: existing, created: false };
-  }
-  try {
-    const match = await db.$transaction(async (tx) => {
+  return db.$transaction(async (tx) => {
+    // Serialize cycle selection/creation across server processes without a schema change.
+    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext('krikbuzz-demo-t20-cycle'))`;
+    const existing = await tx.match.findUnique({ where: { id: DEMO_MATCH_ID }, include: { innings: true } });
+    if (existing) {
+      validate(existing);
+      if (existing.status !== "COMPLETED" && existing.status !== "ABANDONED") return { match: existing, created: false };
+    } else {
       const created = await tx.match.create({ data: {
-      id: DEMO_MATCH_ID, source: "SIMULATED", format: "T20", status: "LIVE",
-      teamAId: teamIds.IND, teamBId: teamIds.AUS, venue: "Krikbuzz Demo Oval (Fictional)",
-      tossWinnerTeamId: teamIds.IND, tossDecision: "BAT", currentInningsNumber: 1,
-      resultSummary: "Simulated demo fixture; not an official cricket score.",
+        id: DEMO_MATCH_ID, source: "SIMULATED", format: "T20", status: "LIVE",
+        teamAId: teamIds.IND, teamBId: teamIds.AUS, venue: "Krikbuzz Demo Oval (Fictional)",
+        tossWinnerTeamId: teamIds.IND, tossDecision: "BAT", currentInningsNumber: 1,
+        resultSummary: "Simulated demo fixture; not an official cricket score.",
       } });
-      await tx.innings.create({ data: {
+      const firstInnings = await tx.innings.create({ data: {
         matchId: created.id, inningsNumber: 1, battingTeamId: teamIds.IND,
         bowlingTeamId: teamIds.AUS, status: "NOT_STARTED", oversLimit: 20,
       } });
-      return created;
+      return { match: { ...created, innings: [firstInnings] }, created: true };
+    }
+
+    const activeCycle = await tx.match.findFirst({
+      where: {
+        id: { startsWith: DEMO_CYCLE_ID_PREFIX }, source: "SIMULATED", format: "T20",
+        status: "LIVE", teamAId: teamIds.IND, teamBId: teamIds.AUS,
+      },
+      include: { innings: true },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     });
-    return { match: { ...match, innings: [] }, created: true };
-  } catch (error) {
-    if ((error as { code?: string })?.code !== "P2002") throw error;
-    const raced = await db.match.findUnique({ where: { id: DEMO_MATCH_ID }, include: { innings: true } });
-    if (!raced) throw error;
-    validate(raced);
-    return { match: raced, created: false };
-  }
+    if (activeCycle) return { match: activeCycle, created: false };
+
+    const cycleHistory = await tx.match.findMany({
+      where: { id: { startsWith: DEMO_CYCLE_ID_PREFIX }, source: "SIMULATED", format: "T20", teamAId: teamIds.IND, teamBId: teamIds.AUS },
+      select: { id: true, nextBallSeq: true },
+    });
+    const previousMatchIds = [...cycleHistory.map((cycle) => cycle.id), ...(existing ? [existing.id] : [])];
+    const previousMaxSeq = previousMatchIds.length
+      ? await tx.ball.aggregate({ where: { matchId: { in: previousMatchIds } }, _max: { seq: true } })
+      : { _max: { seq: null } };
+    const nextBallSeq = Math.max(1, existing?.nextBallSeq ?? 1, ...cycleHistory.map((cycle) => cycle.nextBallSeq), (previousMaxSeq._max.seq ?? 0) + 1);
+
+    const cycleId = newDemoCycleId();
+    const match = await tx.match.create({ data: {
+      id: cycleId, source: "SIMULATED", format: "T20", status: "LIVE",
+      teamAId: teamIds.IND, teamBId: teamIds.AUS, venue: "Krikbuzz Demo Oval (Fictional)",
+      tossWinnerTeamId: teamIds.IND, tossDecision: "BAT", currentInningsNumber: 1,
+      nextBallSeq,
+      resultSummary: "Simulated demo fixture; not an official cricket score.",
+    } });
+    const firstInnings = await tx.innings.create({ data: {
+      matchId: match.id, inningsNumber: 1, battingTeamId: teamIds.IND,
+      bowlingTeamId: teamIds.AUS, status: "NOT_STARTED", oversLimit: 20,
+    } });
+    return { match: { ...match, innings: [firstInnings] }, created: true };
+  });
 }

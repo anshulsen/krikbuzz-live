@@ -139,11 +139,14 @@ export async function runSimulatorStep(repository: SimulatorRepository, matchId:
   const deliveryIndex = previous?.overIndex === overIndex ? previous.deliveryIndex + 1 : 1;
   const bowlerId = bowlers[(overIndex) % bowlers.length]!;
   const delivery = generateDelivery({ matchId, inningsId: active.id, overIndex, deliveryIndex, batterId: batters.striker, nonStrikerId: batters.nonStriker, bowlerId, availableBatterIds: lineup, dismissedPlayerIds: dismissed }, random);
-  await atSimulatorStage("delivery-persistence-transaction", () => repository.persist(delivery));
+  const persisted = await atSimulatorStage("delivery-persistence-transaction", () => repository.persist(delivery));
+  if (persisted && typeof persisted === "object" && "matchResult" in persisted && persisted.matchResult) {
+    return { status: "COMPLETED", result: persisted.matchResult as ReturnType<typeof calculateMatchResult> };
+  }
   return { status: "DELIVERY", delivery };
 }
 
-export function prismaSimulatorRepository(db: PrismaClient, simulatorOwnerId?: string, onCommitted?: (event: CommittedBallEvent) => void, onPredictionsSettled?: (event: LeaderboardUpdateEvent) => void): SimulatorRepository {
+export function prismaSimulatorRepository(db: PrismaClient, simulatorOwnerId?: string, onCommitted?: (event: CommittedBallEvent) => void, onPredictionsSettled?: (event: LeaderboardUpdateEvent) => void, simulatorLeaseId?: string): SimulatorRepository {
   return {
     async loadMatch(matchId) {
       const match = await db.match.findUnique({ where: { id: matchId }, include: { innings: { include: { balls: { orderBy: { seq: "asc" } } }, orderBy: { inningsNumber: "asc" } } } });
@@ -156,10 +159,10 @@ export function prismaSimulatorRepository(db: PrismaClient, simulatorOwnerId?: s
       const players = await db.player.findMany({ where: { teamId }, orderBy: { id: "asc" }, take: 11, select: { id: true } });
       return players.map((player) => player.id);
     },
-    persist: (command) => persistDelivery(db, command, { simulatorOwnerId, onCommitted, onPredictionsSettled }),
+    persist: (command) => persistDelivery(db, command, { simulatorOwnerId, simulatorLeaseId, onCommitted, onPredictionsSettled }),
   };
 }
 
-export function simulateNextDelivery(db: PrismaClient, matchId: string, random: RandomSource = Math.random, simulatorOwnerId?: string, onCommitted?: (event: CommittedBallEvent) => void, onPredictionsSettled?: (event: LeaderboardUpdateEvent) => void) {
-  return runSimulatorStep(prismaSimulatorRepository(db, simulatorOwnerId, onCommitted, onPredictionsSettled), matchId, random);
+export function simulateNextDelivery(db: PrismaClient, matchId: string, random: RandomSource = Math.random, simulatorOwnerId?: string, onCommitted?: (event: CommittedBallEvent) => void, onPredictionsSettled?: (event: LeaderboardUpdateEvent) => void, simulatorLeaseId?: string) {
+  return runSimulatorStep(prismaSimulatorRepository(db, simulatorOwnerId, onCommitted, onPredictionsSettled, simulatorLeaseId), matchId, random);
 }

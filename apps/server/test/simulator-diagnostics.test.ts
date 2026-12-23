@@ -52,7 +52,7 @@ describe("simulator diagnostic sanitization", () => {
     }
   });
 
-  it("logs lease-renewal stage while preserving stop-on-error behavior", async () => {
+  it("logs lease-renewal stage and keeps the lifecycle scheduled for recovery", async () => {
     let timerCallback: (() => void) | undefined; let claims = 0; const logs: Array<{ event: string; details?: Record<string, unknown> }> = [];
     const deps: DemoLifecycleDeps = {
       probe: async () => undefined,
@@ -68,7 +68,9 @@ describe("simulator diagnostic sanitization", () => {
     const failed = logs.find((entry) => entry.event === "demo-simulator-tick-failed");
     assert.ok(failed);
     assert.equal((failed.details?.error as { stage?: string }).stage, "lease-renewal");
-    assert.equal(lifecycle.isRunning, false);
-    assert.ok(logs.some((entry) => entry.event === "demo-simulator-stopped" && entry.details?.reason === "error"));
+    assert.equal(lifecycle.isRunning, true);
+    assert.equal(typeof timerCallback, "function");
+    assert.equal(logs.some((entry) => entry.event === "demo-simulator-stopped" && entry.details?.reason === "error"), false);
+    await lifecycle.stop();
   });
 });

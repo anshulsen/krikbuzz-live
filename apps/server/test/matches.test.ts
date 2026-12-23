@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
 import { describe, it } from "node:test";
 import express from "express";
-import { DEMO_MATCH_ALIAS, canonicalMatchId, type MatchEventSource } from "../src/realtime/match-data.js";
+import { DEMO_MATCH_ALIAS, canonicalMatchId, PrismaMatchData, type MatchEventSource } from "../src/realtime/match-data.js";
 import { createMatchesRouter } from "../src/routes/matches.js";
 
 async function testServer(data: MatchEventSource & { list: () => Promise<unknown[]> }) {
@@ -90,6 +90,12 @@ describe("match collection API", () => {
     assert.equal(canonicalMatchId("krikbuzz-demo-t20"), "krikbuzz-demo-t20");
     assert.equal(canonicalMatchId("other-match"), "other-match");
   });
+  it("resolves the stable demo alias to the active generated cycle", async () => {
+    const db = { match: { findFirst: async () => ({ id: "krikbuzz-demo-c-0123456789abcd" }) } } as never;
+    const data = new PrismaMatchData(db);
+    assert.equal(await data.resolveMatchId("demo"), "krikbuzz-demo-c-0123456789abcd");
+    assert.equal(await data.resolveMatchId("other-match"), "other-match");
+  });
 
   it("resolves the demo alias for match detail without changing the stored ID", async () => {
     let requestedId: string | undefined;
@@ -107,6 +113,22 @@ describe("match collection API", () => {
       assert.equal(response.status, 200);
       assert.equal(requestedId, "krikbuzz-demo-t20");
       assert.deepEqual(await response.json(), { match: { id: "krikbuzz-demo-t20" }, innings: [], result: null });
+    } finally { await server.close(); }
+  });
+
+  it("resolves ball history through the current live demo cycle", async () => {
+    let requestedId: string | undefined;
+    const server = await testServer({
+      matchExists: async (id: string) => id === "demo",
+      resolveMatchId: async () => "krikbuzz-demo-t20-c-cycle01",
+      readAllAfter: async (id: string) => { requestedId = id; return []; },
+      snapshot: async () => null,
+      list: async () => [],
+    });
+    try {
+      const response = await server.request("/api/matches/demo/balls?since=12");
+      assert.equal(response.status, 200);
+      assert.equal(requestedId, "krikbuzz-demo-t20-c-cycle01");
     } finally { await server.close(); }
   });
 

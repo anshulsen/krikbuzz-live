@@ -122,6 +122,18 @@ describe("match realtime hub", () => {
     const sinceZero = new FakeSocket(); await new MatchHub(source).subscribe(sinceZero as never, "m", 0);
     assert.deepEqual(sinceZero.decoded().map((row) => row.seq), [1, 2]);
   });
+  it("replays a new demo cycle from its carried sequence floor after reconnect", async () => {
+    class CycleSource extends Source {
+      async sequenceFloor() { return 101; }
+    }
+    const source = new CycleSource();
+    source.rows.set("cycle", [event("cycle", 101), event("cycle", 102)]);
+    const socket = new FakeSocket(); const hub = new MatchHub(source);
+    await hub.subscribe(socket as never, "cycle", 8);
+    assert.deepEqual(socket.decoded().map((row) => row.seq), [101, 102]);
+    hub.publish(event("cycle", 103));
+    assert.deepEqual(socket.decoded().map((row) => row.seq), [101, 102, 103]);
+  });
   it("detects invalid sequence query values", () => {
     assert.equal(parseSince(undefined), 0); assert.equal(parseSince("0"), 0); assert.equal(parseSince("12"), 12);
     for (const invalid of ["-1", "1.2", "nope", "9007199254740992", ["1", "2"]]) assert.equal(parseSince(invalid), null);
@@ -174,11 +186,14 @@ describe("match REST endpoints", () => {
 });
 
 describe("persistence publication boundary", () => {
-  function fakeDb(failBall = false) {
+  function fakeDb(failBall = false, rawQuery?: (query: string, values: unknown[]) => void) {
     let saved: any;
     const inning = { id: "i", inningsNumber: 1, status: "NOT_STARTED", oversLimit: 20, targetRuns: null, startedAt: null, completedAt: null, battingTeamId: "team-a" };
     const tx: any = {
-      async $queryRaw() { return [{ id: "i" }]; },
+      async $queryRaw(strings: TemplateStringsArray, ...values: unknown[]) {
+        const query = strings.join("?"); rawQuery?.(query, values);
+        return query.includes("SimulatorLease") ? [{ ownerId: "owner", leaseValid: true }] : [{ id: "i" }];
+      },
       match: { async update({ where }: any) { return where.id ? (saved ? {} : { nextBallSeq: 2, status: "LIVE", format: "T20", teamAId: "team-a", teamBId: "team-b", startedAt: null }) : {}; } },
       innings: { async findFirst() { return inning; }, async update() {}, async findMany() { return [{ ...inning, balls: [saved] }]; } },
       ball: {
@@ -200,9 +215,32 @@ describe("persistence publication boundary", () => {
     await assert.rejects(persistDelivery(fakeDb(true), command(), { onCommitted: () => { published += 1; } }));
     assert.equal(published, 0);
   });
+  it("checks the stable demo coordinator lease while persisting a cycle-specific match", async () => {
+    let leaseId: unknown;
+    await persistDelivery(fakeDb(false, (query, values) => { if (query.includes("SimulatorLease")) leaseId = values[0]; }), { ...command(), matchId: "krikbuzz-demo-c-cycle" }, { simulatorOwnerId: "owner", simulatorLeaseId: "krikbuzz-demo-t20" });
+    assert.equal(leaseId, "krikbuzz-demo-t20");
+  });
 });
 
 describe("50-client websocket latency", () => {
+  it("resolves the stable demo alias to the active cycle before replay", async () => {
+    class CycleSource extends Source {
+      async resolveMatchId(matchId: string) { return matchId === "demo" ? "cycle-current" : matchId; }
+    }
+    const source = new CycleSource(); source.rows.set("cycle-current", [event("cycle-current", 1)]);
+    const hub = new MatchHub(source); const server = createServer(); const installed = installMatchWebSocket(server, source, hub);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+    const client = new WebSocket(`ws://127.0.0.1:${port}/ws?matchId=demo&since=0`);
+    try {
+      const message = await new Promise<{ type: string; matchId: string; seq: number }>((resolve, reject) => {
+        client.once("message", (raw) => resolve(JSON.parse(raw.toString())));
+        client.once("error", reject);
+      });
+      assert.deepEqual(message, { ...event("cycle-current", 1), type: "ball" });
+      assert.equal(hub.clientCount("cycle-current"), 1);
+    } finally { client.close(); installed.close(); await new Promise<void>((resolve) => server.close(() => resolve())); }
+  });
   it("delivers each committed event to 50 connected clients within one second", async () => {
     const source = new Source(); const hub = new MatchHub(source); const server = createServer();
     const installed = installMatchWebSocket(server, source, hub);

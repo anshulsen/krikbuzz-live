@@ -98,6 +98,9 @@ app.use((error: unknown, _request: express.Request, response: express.Response, 
 
 const server = createServer(app);
 const matchWebSocket = installMatchWebSocket(server, matchData, matchHub, { allowedOrigins: env.CORS_ORIGINS, environment: env.NODE_ENV });
+let activeDemoLifecycle: ReturnType<typeof createDemoLifecycle> | undefined;
+let demoBootstrapTimer: ReturnType<typeof setTimeout> | undefined;
+let shuttingDown = false;
 server.listen(env.PORT, () => {
   console.log(`Krikbuzz API listening on port ${env.PORT}`);
   commentaryWorker.start();
@@ -105,24 +108,34 @@ server.listen(env.PORT, () => {
     matchHub.publish(event);
     commentaryWorker.enqueue();
   });
-  void initializeDemoInfrastructure(prisma, demoLifecycle).then(({ match, created, started }) => {
-    console.info("Demo match infrastructure ready", { matchId: match.id, created, simulatorStarted: started });
-  }).catch((error) => {
-    console.error("Demo match infrastructure initialization failed", {
-      ...prismaErrorDetails(error), nodeVersion: process.version,
-      prismaClientVersion: Prisma.prismaVersion.client, engineType: "library",
-      engineResolution: process.env.PRISMA_QUERY_ENGINE_LIBRARY ?? "Prisma generated-client default resolution",
-      runtimeMetadata: prismaRuntimeMetadata(),
+  const initializeDemo = () => {
+    void initializeDemoInfrastructure(prisma, demoLifecycle).then(({ match, created, started }) => {
+      console.info("Demo match infrastructure ready", { matchId: match.id, created, simulatorStarted: started });
+    }).catch((error) => {
+      console.error("Demo match infrastructure initialization failed", {
+        ...prismaErrorDetails(error), nodeVersion: process.version,
+        prismaClientVersion: Prisma.prismaVersion.client, engineType: "library",
+        engineResolution: process.env.PRISMA_QUERY_ENGINE_LIBRARY ?? "Prisma generated-client default resolution",
+        runtimeMetadata: prismaRuntimeMetadata(),
+      });
+      if (!shuttingDown && demoBootstrapTimer === undefined) {
+        demoBootstrapTimer = setTimeout(() => {
+          demoBootstrapTimer = undefined;
+          initializeDemo();
+        }, Math.min(env.DEMO_DELIVERY_DELAY_MS, 3_000));
+        demoBootstrapTimer.unref();
+      }
     });
-  });
+  };
+  initializeDemo();
   activeDemoLifecycle = demoLifecycle;
 });
 
-let activeDemoLifecycle: ReturnType<typeof createDemoLifecycle> | undefined;
-let shuttingDown = false;
 const shutdown = () => {
   if (shuttingDown) return;
   shuttingDown = true;
+  if (demoBootstrapTimer !== undefined) clearTimeout(demoBootstrapTimer);
+  demoBootstrapTimer = undefined;
   matchWebSocket.close();
   server.close(() => {
     void (async () => {

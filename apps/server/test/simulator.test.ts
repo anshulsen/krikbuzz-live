@@ -104,6 +104,14 @@ describe("T20 simulator", () => {
     assert.deepEqual(result.result, { resultType: "WIN", winnerTeamId: "B", margin: { type: "WICKETS", value: 10 } });
   });
 
+  it("reports match completion immediately from the committed persistence result", async () => {
+    const repo = repository(match([innings("i1", 1, "A", "B", "COMPLETED", []), innings("i2", 2, "B", "A", "NOT_STARTED", [], 1)]));
+    repo.persist = async () => ({ matchResult: { resultType: "WIN", winnerTeamId: "B", margin: { type: "WICKETS", value: 10 } } });
+    const result = await runSimulatorStep(repo, "m", fixed(0));
+    assert.equal(result.status, "COMPLETED");
+    assert.deepEqual(result.result, { resultType: "WIN", winnerTeamId: "B", margin: { type: "WICKETS", value: 10 } });
+  });
+
   it("does not persist after match completion", async () => {
     const repo = repository({ ...match(), status: "COMPLETED" });
     const result = await runSimulatorStep(repo, "m");

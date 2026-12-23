@@ -13,6 +13,7 @@ export type DemoLifecycleDeps = {
   claim(matchId: string, ownerId: string): Promise<boolean>;
   release(matchId: string, ownerId: string): Promise<void>;
   step(matchId: string): Promise<LifecycleResult>;
+  nextCycle?(completedMatchId: string): Promise<string>;
   timer: TimerPort;
   log(event: string, details?: Record<string, unknown>): void;
   delayMs: number;
@@ -22,27 +23,36 @@ export type DemoLifecycleDeps = {
 export class DemoSimulatorLifecycle {
   private running = false;
   private starting = false;
+  private stopped = false;
   private timerHandle: unknown;
   private pending: Promise<void> | null = null;
   private ownsLease = false;
-  constructor(private readonly deps: DemoLifecycleDeps) {}
+  private retryTimerHandle: unknown;
+  private activeLeaseId = DEMO_MATCH_ID;
+  private readonly deliveryDelayMs: number;
+  constructor(private readonly deps: DemoLifecycleDeps) {
+    this.deliveryDelayMs = Math.max(1, Math.min(deps.delayMs, 3_000));
+  }
   get isRunning() { return this.running; }
 
-  async start(matchId = DEMO_MATCH_ID): Promise<boolean> {
-    if (this.running || this.starting) return false;
+  async start(matchId = DEMO_MATCH_ID, leaseId = DEMO_MATCH_ID): Promise<boolean> {
+    if (this.stopped || this.running || this.starting) return false;
     this.starting = true;
-    try { return await this.startOnce(matchId); }
+    let started = false;
+    try { started = await this.startOnce(matchId, leaseId); }
     finally { this.starting = false; }
+    if (!started) this.scheduleStartRetry(matchId, leaseId);
+    return started;
   }
 
-  private async startOnce(matchId: string): Promise<boolean> {
+  private async startOnce(matchId: string, leaseId: string): Promise<boolean> {
     try { await this.deps.probe(); }
     catch (error) {
       this.deps.log("demo-simulator-database-unavailable", { error: safeError(error) });
       return false;
     }
     let claimed = false;
-    try { claimed = await this.deps.claim(matchId, this.deps.ownerId); }
+    try { claimed = await this.deps.claim(leaseId, this.deps.ownerId); }
     catch (error) {
       this.deps.log("demo-simulator-ownership-check-failed", { error: safeError(error) });
       return false;
@@ -51,7 +61,12 @@ export class DemoSimulatorLifecycle {
       this.deps.log("demo-simulator-owned-by-another-instance", { matchId });
       return false;
     }
+    if (this.stopped) {
+      try { await this.deps.release(leaseId, this.deps.ownerId); } catch { /* Shutdown is already in progress. */ }
+      return false;
+    }
     this.ownsLease = true;
+    this.activeLeaseId = leaseId;
     this.running = true;
     this.deps.log("demo-simulator-started", { matchId });
     this.schedule(matchId);
@@ -59,41 +74,60 @@ export class DemoSimulatorLifecycle {
   }
 
   async stop(reason = "shutdown", matchId = DEMO_MATCH_ID): Promise<void> {
+    this.stopped = true;
     const wasRunning = this.running;
     if (this.timerHandle !== undefined) this.deps.timer.clear(this.timerHandle);
     this.timerHandle = undefined;
     this.running = false;
+    if (this.retryTimerHandle !== undefined) this.deps.timer.clear(this.retryTimerHandle);
+    this.retryTimerHandle = undefined;
     await this.pending;
-    await this.release(matchId, reason);
+    await this.release(this.activeLeaseId, reason);
     if (wasRunning) this.deps.log("demo-simulator-stopped", { matchId, reason });
   }
 
-  private schedule(matchId: string) {
+  private schedule(matchId: string, delayMs = this.deliveryDelayMs) {
     this.timerHandle = this.deps.timer.set(() => {
       if (!this.running) return;
-      this.pending = this.runTick(matchId).finally(() => { this.pending = null; });
-    }, this.deps.delayMs);
+      this.pending = this.runTick(matchId, Date.now()).finally(() => { this.pending = null; });
+    }, delayMs);
   }
 
-  private async runTick(matchId: string) {
+  private async runTick(matchId: string, tickStartedAt: number) {
     if (!this.running) return;
     try {
       // Renew the database lease before each event. The same atomic claim also detects lost ownership.
-      if (!await atSimulatorStage("lease-renewal", () => this.deps.claim(matchId, this.deps.ownerId))) {
+      if (!await atSimulatorStage("lease-renewal", () => this.deps.claim(this.activeLeaseId, this.deps.ownerId))) {
         await this.finish("ownership-lost", matchId);
         return;
       }
       const result = await this.deps.step(matchId);
       if (!this.running) return;
       if (result.status === "COMPLETED") {
-        await this.finish("match-completed", matchId);
+        if (!this.deps.nextCycle) {
+          await this.finish("match-completed", matchId);
+          return;
+        }
+        try {
+          const nextMatchId = await this.deps.nextCycle(matchId);
+          this.deps.log("demo-simulator-cycle-started", { previousMatchId: matchId, matchId: nextMatchId });
+          if (this.running) this.schedule(nextMatchId, this.nextDelay(tickStartedAt));
+        } catch (error) {
+          this.deps.log("demo-simulator-cycle-start-failed", { matchId, error: simulatorErrorDetails(error) });
+          if (this.running) this.schedule(matchId, this.nextDelay(tickStartedAt));
+        }
         return;
       }
-      this.schedule(matchId);
+      this.schedule(matchId, this.nextDelay(tickStartedAt));
     } catch (error) {
       this.deps.log("demo-simulator-tick-failed", { matchId, error: simulatorErrorDetails(error) });
-      await this.finish("error", matchId);
+      // Keep the coordinator lease and retry after transient database/provider failures.
+      if (this.running) this.schedule(matchId, this.nextDelay(tickStartedAt));
     }
+  }
+
+  private nextDelay(tickStartedAt: number) {
+    return Math.max(0, this.deliveryDelayMs - (Date.now() - tickStartedAt));
   }
 
   private async finish(reason: string, matchId: string) {
@@ -101,8 +135,17 @@ export class DemoSimulatorLifecycle {
     this.timerHandle = undefined;
     const wasRunning = this.running;
     this.running = false;
-    await this.release(matchId, reason);
+    await this.release(this.activeLeaseId, reason);
     if (wasRunning) this.deps.log("demo-simulator-stopped", { matchId, reason });
+    if (reason === "ownership-lost") this.scheduleStartRetry(matchId, this.activeLeaseId);
+  }
+
+  private scheduleStartRetry(matchId: string, leaseId: string) {
+    if (this.stopped || this.running || this.retryTimerHandle !== undefined) return;
+    this.retryTimerHandle = this.deps.timer.set(() => {
+      this.retryTimerHandle = undefined;
+      void this.start(matchId, leaseId);
+    }, this.deliveryDelayMs);
   }
 
   private async release(matchId: string, reason: string) {
@@ -130,9 +173,10 @@ export function createDemoLifecycle(db: PrismaClient, delayMs: number, publish?:
     },
     release: async (matchId, owner) => { await db.$executeRaw`DELETE FROM "SimulatorLease" WHERE "matchId" = ${matchId} AND "ownerId" = ${owner}`; },
     step: async (matchId) => {
-      const result = await simulateNextDelivery(db, matchId, Math.random, ownerId, (event) => publish?.(event), (event) => publish?.(event));
+      const result = await simulateNextDelivery(db, matchId, Math.random, ownerId, (event) => publish?.(event), (event) => publish?.(event), DEMO_MATCH_ID);
       return { status: result.status };
     },
+    nextCycle: async () => (await ensureDemoMatch(db)).match.id,
     timer: { set: (callback, delay) => setTimeout(callback, delay), clear: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>) },
     log, delayMs, ownerId,
   });
@@ -141,6 +185,6 @@ export function createDemoLifecycle(db: PrismaClient, delayMs: number, publish?:
 export async function initializeDemoInfrastructure(db: PrismaClient, lifecycle: DemoSimulatorLifecycle) {
   await db.$queryRaw`SELECT 1`;
   const seeded = await ensureDemoMatch(db);
-  const started = await lifecycle.start(seeded.match.id);
+  const started = await lifecycle.start(seeded.match.id, DEMO_MATCH_ID);
   return { ...seeded, started };
 }

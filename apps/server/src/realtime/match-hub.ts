@@ -51,13 +51,15 @@ export class MatchHub {
     socket.on("close", () => this.remove(subscriber));
     socket.on("error", () => this.remove(subscriber));
     try {
+      const floor = await this.source.sequenceFloor?.(matchId);
+      if (floor !== undefined && since < floor - 1) subscriber.lastSent = floor - 1;
       const highWater = await this.source.highWater(matchId);
-      if (since > highWater) {
+      if (subscriber.lastSent > highWater) {
         this.sendControl(subscriber, { type: "error", code: "SINCE_AHEAD", message: "since exceeds the latest match sequence" });
         this.close(subscriber, 1008, "Invalid since sequence");
         return;
       }
-      let cursor = since;
+      let cursor = subscriber.lastSent;
       while (cursor < highWater && !subscriber.closed) {
         const page = await this.source.readPage(matchId, cursor, highWater, PAGE_SIZE);
         if (page.length === 0) throw new Error("History page missing before replay high-water sequence");

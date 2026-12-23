@@ -3,14 +3,13 @@ import { calculateInnings } from "../cricket/scoring.js";
 import { calculateMatchResult } from "../cricket/result.js";
 import type { PersistedDelivery } from "../cricket/types.js";
 import type { CommittedBallEvent } from "../cricket/persistence.js";
-import { DEMO_MATCH_ID } from "../cricket/demo-seed.js";
+import { DEMO_CYCLE_ID_PREFIX, DEMO_MATCH_ID, DEMO_MATCH_ALIAS } from "../cricket/demo-seed.js";
+export { DEMO_MATCH_ALIAS } from "../cricket/demo-seed.js";
 
 type TeamRow = { id: string; name: string; shortName: string; kind: string | null; country: { id: string; name: string; code: string } | null };
 function teamSummary(team: TeamRow) {
   return { id: team.id, name: team.name, shortName: team.shortName, kind: team.kind, country: team.country };
 }
-
-export const DEMO_MATCH_ALIAS = "demo";
 
 export function canonicalMatchId(matchId: string) {
   return matchId === DEMO_MATCH_ALIAS ? DEMO_MATCH_ID : matchId;
@@ -19,15 +18,18 @@ export function canonicalMatchId(matchId: string) {
 export const REPLAY_PAGE_SIZE = 500;
 export interface MatchEventSource {
   canonicalMatchId?(matchId: string): string;
+  resolveMatchId?(matchId: string): Promise<string>;
   matchExists(matchId: string): Promise<boolean>;
   highWater(matchId: string): Promise<number>;
+  sequenceFloor?(matchId: string): Promise<number>;
   readPage(matchId: string, afterSeq: number, throughSeq: number, take: number): Promise<CommittedBallEvent[]>;
 }
 
 export async function readCompleteHistory(source: MatchEventSource, matchId: string, since: number) {
   const highWater = await source.highWater(matchId);
   const balls: CommittedBallEvent[] = [];
-  let cursor = since;
+  const floor = await source.sequenceFloor?.(matchId) ?? 1;
+  let cursor = Math.max(since, floor - 1);
   while (cursor < highWater) {
     const page = await source.readPage(matchId, cursor, highWater, REPLAY_PAGE_SIZE);
     if (page.length === 0) throw new Error("Persisted ball history ended before the captured high-water sequence");
@@ -43,22 +45,42 @@ export async function readCompleteHistory(source: MatchEventSource, matchId: str
 export class PrismaMatchData implements MatchEventSource {
   constructor(private readonly db: PrismaClient) {}
   canonicalMatchId(matchId: string) { return canonicalMatchId(matchId); }
+  async resolveMatchId(matchId: string) {
+    if (matchId !== DEMO_MATCH_ALIAS) return canonicalMatchId(matchId);
+    const active = await this.db.match.findFirst({
+      where: {
+        OR: [{ id: DEMO_MATCH_ID }, { id: { startsWith: DEMO_CYCLE_ID_PREFIX } }],
+        source: "SIMULATED", format: "T20", status: "LIVE",
+      },
+      select: { id: true },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    });
+    return active?.id ?? DEMO_MATCH_ID;
+  }
   async matchExists(matchId: string) {
-    return (await this.db.match.findUnique({ where: { id: canonicalMatchId(matchId) }, select: { id: true } })) !== null;
+    return (await this.db.match.findUnique({ where: { id: await this.resolveMatchId(matchId) }, select: { id: true } })) !== null;
   }
   async highWater(matchId: string) {
-    const result = await this.db.ball.aggregate({ where: { matchId: canonicalMatchId(matchId) }, _max: { seq: true } });
-    return result._max.seq ?? 0;
+    const match = await this.db.match.findUnique({ where: { id: await this.resolveMatchId(matchId) }, select: { nextBallSeq: true } });
+    return match ? match.nextBallSeq - 1 : 0;
+  }
+  async sequenceFloor(matchId: string) {
+    const persistedMatchId = await this.resolveMatchId(matchId);
+    const [firstBall, match] = await Promise.all([
+      this.db.ball.aggregate({ where: { matchId: persistedMatchId }, _min: { seq: true } }),
+      this.db.match.findUnique({ where: { id: persistedMatchId }, select: { nextBallSeq: true } }),
+    ]);
+    return firstBall._min.seq ?? match?.nextBallSeq ?? 1;
   }
   async readPage(matchId: string, afterSeq: number, throughSeq: number, take: number) {
-    const persistedMatchId = canonicalMatchId(matchId);
+    const persistedMatchId = await this.resolveMatchId(matchId);
     const balls = await this.db.ball.findMany({
       where: { matchId: persistedMatchId, seq: { gt: afterSeq, lte: throughSeq } }, orderBy: { seq: "asc" }, take,
     });
     return balls.map((ball) => ({ type: "ball" as const, matchId: persistedMatchId, seq: ball.seq, ball: ball as unknown as Record<string, unknown> }));
   }
   async readAllAfter(matchId: string, since: number) {
-    const persistedMatchId = canonicalMatchId(matchId);
+    const persistedMatchId = await this.resolveMatchId(matchId);
     return readCompleteHistory(this, persistedMatchId, since);
   }
   async list() {
@@ -116,7 +138,7 @@ export class PrismaMatchData implements MatchEventSource {
   async snapshot(matchId: string) {
     return this.db.$transaction(async (tx) => {
       const match = await tx.match.findUnique({
-        where: { id: canonicalMatchId(matchId) },
+        where: { id: await this.resolveMatchId(matchId) },
         include: {
           teamA: { include: { country: true } }, teamB: { include: { country: true } },
           innings: { include: { battingTeam: { include: { country: true } }, bowlingTeam: { include: { country: true } }, balls: { orderBy: { seq: "asc" } } }, orderBy: { inningsNumber: "asc" } },

@@ -12,7 +12,7 @@ export function parseSince(value: unknown): number | null {
 }
 
 type MatchRouteData = Pick<PrismaMatchData, "matchExists" | "readAllAfter" | "snapshot" | "list">
-  & Partial<Pick<PrismaMatchData, "canonicalMatchId">>;
+  & Partial<Pick<PrismaMatchData, "canonicalMatchId" | "resolveMatchId">>;
 
 export function createMatchesRouter(data: MatchRouteData) {
   const router = Router();
@@ -32,7 +32,8 @@ export function createMatchesRouter(data: MatchRouteData) {
     if (!parsedId.success || since === null) return response.status(400).json({ error: { code: "INVALID_QUERY", message: "Invalid match ID or since sequence" } });
     try {
       if (!await data.matchExists(parsedId.data)) return response.status(404).json({ error: { code: "MATCH_NOT_FOUND", message: "Match not found" } });
-      const events = await data.readAllAfter(data.canonicalMatchId?.(parsedId.data) ?? parsedId.data, since);
+      const resolvedId = await data.resolveMatchId?.(parsedId.data) ?? data.canonicalMatchId?.(parsedId.data) ?? parsedId.data;
+      const events = await data.readAllAfter(resolvedId, since);
       return response.status(200).json({ balls: events.map((event) => event.ball) });
     } catch (error) {
       console.error("Match ball history request failed", { name: error instanceof Error ? error.name : "UnknownError" });

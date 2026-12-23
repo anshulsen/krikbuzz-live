@@ -57,7 +57,7 @@ Reads persisted matches and returns:
 
 The example is illustrative only; clients must display returned persisted data and tolerate additional score projection fields. `source` is authoritative for labelling simulated versus official/historical matches. Results are calculated by the existing cricket result logic from persisted innings deliveries.
 
-The existing seed stores the demo match as `krikbuzz-demo-t20`. To retain compatibility with already persisted records, `demo` is a read/realtime alias for that canonical ID; no record is renamed. Collection responses always return the persisted canonical ID. Both IDs can be used for match detail, ball-history, and WebSocket subscription.
+The first seeded demo match retains the persisted ID `krikbuzz-demo-t20`. The stable `demo` read/realtime alias resolves to the current live simulated cycle. Completed cycles remain persisted and visible in the match collection under their own IDs; collection responses always return persisted IDs. Demo cycles use unique match IDs and carry the ball sequence forward, so archived ball rows are preserved and reconnect cursors remain increasing across cycles.
 
 ### Team information in match summaries
 

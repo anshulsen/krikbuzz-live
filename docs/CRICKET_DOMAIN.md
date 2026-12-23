@@ -56,7 +56,7 @@ Official imports, historical imports and the simulator must normalize input into
 
 The initial demo seed is a curated local catalogue of India, Australia, England and South Africa, with eleven recognizable players per side and batting, wicket-keeping, all-rounder or bowling roles. It is seed data for exercising the application, not a current squad declaration or an official score feed. Seed IDs and country/team keys make repeated runs idempotent; unrelated rows are retained.
 
-The featured `krikbuzz-demo-t20` match is `SIMULATED`, India versus Australia, at the fictional `Krikbuzz Demo Oval`. India bats first and Australia chases. Any score shown for this fixture must be labelled simulated and must not be presented as an official cricket result. On server startup, a database-backed lease permits one process to simulate it; delivery persistence checks the lease while locking its row.
+The featured demo is a sequence of retained `SIMULATED` T20 match cycles: India bats first and Australia chases at the fictional `Krikbuzz Demo Oval`. Completed match rows and ball history are retained. The stable `demo` read/realtime alias resolves to the active live cycle; later cycles have unique persisted match IDs and continue the prior cycle's increasing ball sequence. A PostgreSQL advisory transaction lock prevents duplicate cycle creation, and one database-backed coordinator lease permits one process to simulate the lineage. Delivery persistence checks that coordinator lease while locking its row. All cycles must remain labelled simulated and must not be presented as official cricket fixtures.
 
 ## Realtime match delivery
 

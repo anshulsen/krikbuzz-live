@@ -9,6 +9,7 @@ import { settlePredictionsInTransaction, type LeaderboardUpdateEvent } from "../
 export type CommittedBallEvent = { type: "ball"; matchId: string; seq: number; ball: Record<string, unknown> };
 export type PersistDeliveryOptions = {
   simulatorOwnerId?: string;
+  simulatorLeaseId?: string;
   onCommitted?: (event: CommittedBallEvent) => void;
   onPredictionsSettled?: (event: LeaderboardUpdateEvent) => void;
 };
@@ -18,9 +19,10 @@ export async function persistDelivery(db: PrismaClient, input: DeliveryCommand, 
 
   const committed = await db.$transaction(async (tx) => {
     if (options.simulatorOwnerId) {
+      const leaseId = options.simulatorLeaseId ?? command.matchId;
       const leases = await tx.$queryRaw<Array<{ ownerId: string; leaseValid: boolean }>>`
         SELECT "ownerId", "leaseUntil" > NOW() AS "leaseValid"
-        FROM "SimulatorLease" WHERE "matchId" = ${command.matchId} FOR UPDATE
+        FROM "SimulatorLease" WHERE "matchId" = ${leaseId} FOR UPDATE
       `;
       if (leases[0]?.ownerId !== options.simulatorOwnerId || !leases[0]?.leaseValid) {
         throw new DeliveryValidationError("Simulator no longer owns the match lease", "SIMULATOR_LEASE_LOST");
@@ -112,7 +114,7 @@ export async function persistDelivery(db: PrismaClient, input: DeliveryCommand, 
       },
     });
 
-    return { seq, projection, ball: ball as unknown as Record<string, unknown>, predictionSettlement };
+    return { seq, projection, matchResult: result, ball: ball as unknown as Record<string, unknown>, predictionSettlement };
   });
   if (options.onCommitted) {
     try {
