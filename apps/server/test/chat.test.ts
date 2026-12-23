@@ -18,18 +18,25 @@ class MemoryChat {
   matches = new Set(["m1", "m2"]);
   rows: Array<{ matchId: string; userId: string; message: ChatMessageEvent["message"] }> = [];
   published: ChatMessageEvent[] = [];
+  reservations = new Map<string, { userId: string; matchId: string; createdAt: number }>();
   private tail: Promise<void> = Promise.resolve();
   async matchExists(matchId: string) { return this.matches.has(matchId); }
-  async submit(input: { userId: string; matchId: string; text: string; approved: boolean; category: ModerationResult["category"] }) {
+  async reserve(input: { userId: string; matchId: string }) {
     const previous = this.tail; let unlock!: () => void; this.tail = new Promise<void>((resolve) => { unlock = resolve; }); await previous;
     try {
       if (!this.matches.has(input.matchId)) throw new ChatRequestError("MATCH_NOT_FOUND");
-      if (this.rows.filter((row) => row.userId === input.userId && Date.now() - row.message.createdAt.getTime() < 10_000).length >= 5) throw new ChatRequestError("RATE_LIMITED");
+      const count = [...this.reservations.values()].filter((row) => row.userId === input.userId && Date.now() - row.createdAt < 10_000).length;
+      if (count >= 5) throw new ChatRequestError("RATE_LIMITED");
+      const id = `r${this.reservations.size + 1}`; this.reservations.set(id, { userId: input.userId, matchId: input.matchId, createdAt: Date.now() }); return id;
+    } finally { unlock(); }
+  }
+  async finalize(input: { reservationId: string; userId: string; matchId: string; text: string; approved: boolean; category: ModerationResult["category"] }) {
+    const reservation = this.reservations.get(input.reservationId);
+    if (!reservation || reservation.userId !== input.userId || reservation.matchId !== input.matchId) throw new ChatRequestError("RESERVATION_NOT_FOUND");
       const message = makeMessage(`c${this.rows.length + 1}`, input.matchId, input.userId, input.approved ? input.text : "[removed by moderation]");
       this.rows.push({ matchId: input.matchId, userId: input.userId, message });
       if (input.approved) this.published.push({ type: "chat_message", matchId: input.matchId, message });
       return input.approved ? { approved: true as const, message } : { approved: false as const };
-    } finally { unlock(); }
   }
   async history(matchId: string, limit: number, cursor?: string) {
     if (!this.matches.has(matchId)) return null;
@@ -65,7 +72,7 @@ describe("fan chat API", () => {
     const api = await startApi(new MemoryChat(), moderator);
     try {
       assert.equal((await api.request("/api/matches/m1/chat", "FAN", "f1", { text: " " })).status, 400);
-      assert.equal((await api.request("/api/matches/m1/chat", "FAN", "f1", { text: "x".repeat(501) })).status, 400);
+      assert.equal((await api.request("/api/matches/m1/chat", "FAN", "f1", { text: "x".repeat(301) })).status, 400);
       assert.equal((await api.request("/api/matches/missing/chat", "FAN", "f1", { text: "hello" })).status, 404);
       const rejected = await api.request("/api/matches/m1/chat", "FAN", "f1", { text: "abuse" });
       assert.equal(rejected.status, 422); assert.equal(JSON.stringify(await rejected.json()).includes("abuse"), false);
@@ -73,10 +80,12 @@ describe("fan chat API", () => {
     } finally { await api.close(); }
   });
   it("enforces the rolling limit atomically for sequential and concurrent requests", async () => {
-    const api = await startApi();
+    let moderationCalls = 0;
+    const api = await startApi(new MemoryChat(), { moderate: async () => { moderationCalls++; return { approved: true, category: "NONE", source: "local_fallback" }; } });
     try {
       for (let i = 0; i < 5; i++) assert.equal((await api.request("/api/matches/m1/chat", "FAN", "f1", { text: `message ${i}` })).status, 201);
       assert.equal((await api.request("/api/matches/m1/chat", "FAN", "f1", { text: "sixth" })).status, 429);
+      assert.equal(moderationCalls, 5);
     } finally { await api.close(); }
     const concurrent = await startApi();
     try {
@@ -116,10 +125,15 @@ describe("chat moderation", () => {
 describe("chat persistence boundary", () => {
   it("broadcasts only after commit and stores rejected outcomes with redacted content", async () => {
     let committed = false; let savedText = ""; const published: ChatMessageEvent[] = [];
+    const records = new Map<string, { id: string; matchId: string; userId: string; text: string; moderationStatus: string; moderationCategory: string | null; createdAt: Date }>();
     const tx = {
       match: { findUnique: async () => ({ id: "m1" }) },
       $queryRaw: async () => [{ id: "f1", count: 0 }],
-      chatMessage: { create: async ({ data }: { data: { text: string; moderationStatus: string; matchId: string; userId: string } }) => { savedText = data.text; return { id: "c1", matchId: data.matchId, text: data.text, createdAt: new Date(), user: { id: data.userId, name: "Fan" } }; } },
+      chatMessage: {
+        create: async ({ data }: { data: { text: string; moderationStatus: string; moderationCategory: string | null; matchId: string; userId: string } }) => { const row = { ...data, id: `c${records.size + 1}`, createdAt: new Date() }; records.set(row.id, row); savedText = data.text; return { id: row.id }; },
+        updateMany: async ({ where, data }: { where: { id: string }; data: { text: string; moderationStatus: string; moderationCategory: string | null } }) => { const row = records.get(where.id); if (!row) return { count: 0 }; Object.assign(row, data); savedText = data.text; return { count: 1 }; },
+        findUnique: async ({ where }: { where: { id: string } }) => { const row = records.get(where.id); return row ? { ...row, user: { id: row.userId, name: "Fan" } } : null; },
+      },
     };
     const db = { $transaction: async (work: (value: typeof tx) => Promise<unknown>) => { const result = await work(tx); committed = true; return result; } };
     const repository = new PrismaChatRepository(db as never, (event) => { assert.equal(committed, true); published.push(event); });

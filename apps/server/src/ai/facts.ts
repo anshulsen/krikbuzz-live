@@ -1,5 +1,6 @@
 import type { PrismaClient } from "../generated/prisma/client.js";
-import { calculateInnings } from "../cricket/scoring.js";
+import { calculateInnings, effectiveDeliveryEvents } from "../cricket/scoring.js";
+import { calculateScorecard } from "../cricket/scorecard.js";
 import type { PersistedDelivery } from "../cricket/types.js";
 
 export type VerifiedFact = { factId: string; value: string | number | boolean | null; display: string };
@@ -14,7 +15,7 @@ export class PrismaAiFacts {
       include: {
         teamA: true, teamB: true,
         innings: {
-          include: { battingTeam: true, bowlingTeam: true, balls: { include: { batter: true }, orderBy: { seq: "asc" } } },
+          include: { battingTeam: true, bowlingTeam: true, balls: { include: { batter: true, bowler: true, dismissedPlayer: true, fielder: true }, orderBy: { seq: "asc" } } },
           orderBy: { inningsNumber: "asc" },
         },
       },
@@ -25,6 +26,7 @@ export class PrismaAiFacts {
     add("match.status", match.status, `Match status: ${match.status.toLowerCase()}`);
     add("match.format", match.format, `Format: ${match.format}`);
     add("match.source", match.source, `Source: ${match.source.toLowerCase()}`);
+    if (match.currentInningsNumber !== null) add("match.current-innings", match.currentInningsNumber, `Current innings: ${match.currentInningsNumber}`);
     add("match.venue", match.venue, `Venue: ${match.venue}`);
     add("match.team-a", match.teamA.name, `Team A: ${match.teamA.name}`);
     add("match.team-b", match.teamB.name, `Team B: ${match.teamB.name}`);
@@ -37,7 +39,6 @@ export class PrismaAiFacts {
       const score = calculateInnings(innings.balls as unknown as PersistedDelivery[], {
         oversLimit: innings.oversLimit, targetRuns: innings.targetRuns, freeHitAfterNoBall: match.format !== "TEST",
       });
-      const correctedBallIds = new Set(innings.balls.map((entry) => entry.correctionOfId).filter((id): id is string => id !== null));
       const prefix = `innings-${innings.inningsNumber}`;
       add(`${prefix}.team`, innings.battingTeam.name, `Innings ${innings.inningsNumber} batting: ${innings.battingTeam.name}`);
       add(`${prefix}.runs`, score.totalRuns, `Innings ${innings.inningsNumber}: ${innings.battingTeam.name} ${score.totalRuns}/${score.wickets}`);
@@ -46,56 +47,52 @@ export class PrismaAiFacts {
       if (score.runRate !== null) add(`${prefix}.run-rate`, Number(score.runRate.toFixed(2)), `Innings ${innings.inningsNumber} run rate: ${score.runRate.toFixed(2)}`);
       if (score.targetRuns !== null) add(`${prefix}.target`, score.targetRuns, `Innings ${innings.inningsNumber} target: ${score.targetRuns}`);
       if (score.runsRequired !== null) add(`${prefix}.runs-required`, score.runsRequired, `Innings ${innings.inningsNumber} runs required: ${score.runsRequired}`);
-      for (const ball of innings.balls) {
-        if (!ball.batter || !ball.batterRuns || correctedBallIds.has(ball.id)) continue;
-        const playerId = ball.batter.id;
-        const runs = score.batterRunsByPlayer[playerId] ?? 0;
-        // Add one canonical aggregate per player, then update if further deliveries occur.
-        const name = ball.batter.displayName ?? ball.batter.fullName;
-        const id = `${prefix}.batter-${playerId}.runs`;
-        const existing = facts.find((fact) => fact.factId === id);
-        if (existing) {
-          existing.value = runs;
-          existing.display = `Innings ${innings.inningsNumber} batter ${name}: ${runs} runs`;
-        } else add(id, runs, `Innings ${innings.inningsNumber} batter ${name}: ${runs} runs`);
+      const playerMap = new Map(innings.balls.flatMap((ball) => [ball.batter, ball.bowler, ball.dismissedPlayer, ball.fielder]
+        .filter((player): player is NonNullable<typeof player> => player !== null)
+        .map((player) => [player.id, { id: player.id, name: player.displayName ?? player.fullName }] as const)));
+      const card = calculateScorecard(innings.balls as unknown as PersistedDelivery[], playerMap);
+      for (const player of card.batting) {
+        const id = `${prefix}.batter-${player.playerId}`;
+        add(`${id}.runs`, player.runs, `${player.name ?? "Player unavailable"}: ${player.runs} runs`);
+        add(`${id}.balls`, player.balls, `${player.name ?? "Player unavailable"}: ${player.balls} balls faced`);
+        add(`${id}.fours`, player.fours, `${player.name ?? "Player unavailable"}: ${player.fours} fours`);
+        add(`${id}.sixes`, player.sixes, `${player.name ?? "Player unavailable"}: ${player.sixes} sixes`);
+      }
+      for (const player of card.bowling) {
+        const id = `${prefix}.bowler-${player.playerId}`;
+        add(`${id}.wickets`, player.wickets, `${player.name ?? "Player unavailable"}: ${player.wickets} wickets`);
+        add(`${id}.runs`, player.runs, `${player.name ?? "Player unavailable"}: ${player.runs} runs conceded`);
+        add(`${id}.overs`, player.overs, `${player.name ?? "Player unavailable"}: ${player.overs} overs`);
+      }
+      const effective = effectiveDeliveryEvents(innings.balls as unknown as PersistedDelivery[]);
+      const lastOverIndex = effective.at(-1)?.overIndex;
+      if (lastOverIndex !== undefined) {
+        const overRuns = effective.filter((ball) => ball.overIndex === lastOverIndex).reduce((sum, ball) => sum + ball.totalRuns, 0);
+        add(`${prefix}.last-over-runs`, overRuns, `Last over runs: ${overRuns}`);
       }
     }
     return { matchId, facts };
   }
 
-  async forBall(matchId: string, ballId: string): Promise<{ facts: VerifiedFact[]; seq: number } | null> {
-    const match = await this.db.match.findUnique({
-      where: { id: matchId },
-      include: {
-        teamA: true, teamB: true,
-        innings: {
-          include: { battingTeam: true, balls: { include: { batter: true }, orderBy: { seq: "asc" } } },
-          orderBy: { inningsNumber: "asc" },
-        },
-      },
-    });
-    if (!match) return null;
-    for (const innings of match.innings) {
-      const ball = innings.balls.find((entry) => entry.id === ballId);
-      if (!ball) continue;
-      const score = calculateInnings(innings.balls as unknown as PersistedDelivery[], {
-        oversLimit: innings.oversLimit, targetRuns: innings.targetRuns, freeHitAfterNoBall: match.format !== "TEST",
-      });
-      const outcome = ball.wicketType
-        ? `Wicket: ${ball.wicketType.toLowerCase().replaceAll("_", " ")}`
-        : ball.extraType
-          ? `${ball.extraType.toLowerCase().replaceAll("_", " ")} (${ball.extraRuns} extra${ball.extraRuns === 1 ? "" : "s"})`
-          : ball.batterRuns === 0 ? "Dot ball" : `${ball.batterRuns} run${ball.batterRuns === 1 ? "" : "s"} off the bat`;
-      return {
-        seq: ball.seq,
-        facts: [
-          { factId: "ball.outcome", value: outcome, display: outcome },
-          { factId: "ball.total-runs", value: ball.totalRuns, display: `Ball total: ${ball.totalRuns} run${ball.totalRuns === 1 ? "" : "s"}` },
-          { factId: "innings.score", value: score.totalRuns, display: `${innings.battingTeam.name} ${score.totalRuns}/${score.wickets}` },
-          { factId: "innings.overs", value: score.overs, display: `after ${score.overs} overs` },
-        ],
-      };
-    }
-    return null;
+  async forBall(matchId: string, ballId: string): Promise<{ facts: VerifiedFact[]; seq: number; cacheKey: string; fallbackLine: string; names: string[] } | null> {
+    const ball = await this.db.ball.findUnique({ where: { id: ballId }, include: { batter: true, bowler: true } });
+    if (!ball || ball.matchId !== matchId) return null;
+    const batter = ball.batter?.displayName ?? ball.batter?.fullName ?? null;
+    const bowler = ball.bowler?.displayName ?? ball.bowler?.fullName ?? null;
+    const outcome = ball.wicketType ? `wicket ${ball.wicketType.toLowerCase().replaceAll("_", " ")}`
+      : ball.extraType ? `${ball.extraType.toLowerCase().replaceAll("_", " ")} ${ball.extraRuns} extra runs`
+        : ball.batterRuns === 0 ? "dot ball" : `${ball.batterRuns} batter runs`;
+    const key = JSON.stringify([ball.batterId, ball.bowlerId, outcome, ball.batterRuns, ball.extraType, ball.extraRuns, ball.wicketType]);
+    const names = [batter, bowler].filter((name): name is string => Boolean(name));
+    const fallbackLine = ball.wicketType
+      ? `${batter ?? "Batter"} dismissed: ${ball.wicketType.toLowerCase().replaceAll("_", " ")}${bowler ? `, bowled by ${bowler}` : ""}.`
+      : ball.extraType ? `${batter ?? "Batter"}: ${ball.extraType.toLowerCase().replaceAll("_", " ")} for ${ball.totalRuns} team run${ball.totalRuns === 1 ? "" : "s"}.`
+        : ball.batterRuns === 0 ? `${batter ?? "Batter"} scores no runs${bowler ? ` against ${bowler}` : ""}.`
+          : `${batter ?? "Batter"} adds ${ball.batterRuns} run${ball.batterRuns === 1 ? "" : "s"}${bowler ? ` off ${bowler}` : ""}.`;
+    return { seq: ball.seq, cacheKey: key, fallbackLine, names, facts: [
+      { factId: "batter", value: batter, display: batter ?? "Batter identity unavailable" },
+      { factId: "bowler", value: bowler, display: bowler ?? "Bowler identity unavailable" },
+      { factId: "outcome", value: outcome, display: outcome },
+    ] };
   }
 }

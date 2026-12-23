@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "main": "index.js",
   "scripts": {
-    "test": "tsx --test test/auth.test.ts test/scoring.test.ts test/simulator.test.ts test/demo-lifecycle.test.ts test/realtime.test.ts test/matches.test.ts test/predictions.test.ts test/chat.test.ts test/ai.test.ts test/simulator-diagnostics.test.ts test/prisma-diagnostics.test.ts test/discovery.test.ts test/cors.test.ts",
+    "test": "tsx --test test/auth.test.ts test/scoring.test.ts test/scorecard.test.ts test/simulator.test.ts test/demo-lifecycle.test.ts test/demo-alias.test.ts test/realtime.test.ts test/matches.test.ts test/predictions.test.ts test/chat.test.ts test/ai.test.ts test/simulator-diagnostics.test.ts test/prisma-diagnostics.test.ts test/discovery.test.ts test/cors.test.ts",
     "verify:competition": "tsx --test test/realtime.test.ts test/predictions.test.ts test/chat.test.ts",
     "predev": "prisma generate",
     "dev": "tsx watch src/index.ts",

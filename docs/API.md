@@ -112,21 +112,21 @@ Connect to `/ws?matchId=<id>&since=<seq>`. Ball events have `type: "ball"` and i
 
 ### `POST /api/matches/:id/predictions`
 
-FAN bearer auth required. Body: `{ "innings": number, "over": number, "bucket": "0-5" | "6-10" | "11+" }`. `over` is zero-based. Returns `201 { "prediction": ... }`.
+FAN bearer auth required. Body: `{ "innings": number, "over": number, "bucket": "0-5" | "6-10" | "11+" }`. `over` is 1-based (Over 1 is `1`). The backend locks the innings row while checking the first persisted ball, so a request cannot pass the lock check after delivery persistence wins the race. Returns `201 { "prediction": ... }`.
 
-### `GET /api/matches/:id/predictions?innings=<number>&over=<zero-based>`
+### `GET /api/matches/:id/predictions?innings=<number>&over=<1-based>`
 
 FAN bearer auth required. Returns only the signed-in fan's prediction for that match, innings and over: `200 { "prediction": { id, innings, over, bucket, points, status, submittedAt, settledAt } }` or `200 { "prediction": null }` if none exists. Missing match returns 404; invalid query returns 400.
 
 ### `GET /api/matches/:id/leaderboard`
 
-Bearer auth required. Returns `{ "leaderboard": [{ "displayName", "points", "rank" }] }`.
+Public read. Returns `{ "leaderboard": [{ "displayName", "points", "rank" }] }`; tie order is deterministic by points descending, display name, then internal user ID. No email or credential fields are returned.
 
 ## Chat
 
 ### `POST /api/matches/:id/chat`
 
-FAN bearer auth required. Body: `{ "text": string }`. Returns an approved message, 422 for moderation rejection, or 429 when rate-limited.
+FAN bearer auth required. Body: `{ "text": string }` (1–300 characters). Returns an approved message, 422 for moderation rejection, or 429 when rate-limited.
 
 ### `GET /api/matches/:id/chat?limit=<1..100>&cursor=<message-id>`
 
@@ -136,7 +136,7 @@ Returns `{ "messages": [], "nextCursor": string | null }` in chronological order
 
 ### `POST /api/matches/:id/ask`
 
-Bearer auth required. Body: `{ "question": string }`. Returns a verified answer with claim references; unsupported questions return 422 and provider/verification failures return 503.
+FAN bearer auth required. Body: `{ "question": string }`. Common score/top-scorer/top-wicket-taker requests are answered from server-calculated facts. Other requests return only backend-rendered claims whose IDs were validated against stored match facts; unsupported questions return 422 and provider/verification failures return 503.
 
 ### `GET /api/matches/:id/commentary?limit=<1..100>&cursor=<commentary-id>`
 
@@ -144,4 +144,10 @@ Returns published, current commentary in `{ "commentaries": [], "nextCursor": st
 
 ## Current read API gaps
 
-The additive `Team.kind` migration has been applied to the dedicated database. Existing rows remain unclassified (`null`) until a trusted source or explicit admin process sets their kind. Match snapshots and ball events do not include player display names, so a complete named batter/bowler scorecard still needs further backend read-model work.
+The additive `Team.kind` migration has been applied to the dedicated database. Existing rows remain unclassified (`null`) until a trusted source or explicit admin process sets their kind.
+
+## Demo cycles and scorecards
+
+The stable public match ID `demo` resolves to the currently active persisted SIMULATED T20 cycle for match HTTP routes and WebSocket subscriptions. Each cycle has a separate persisted match and ball history, but the next cycle starts at the previous cycle's next sequence value, preserving monotonic sequence numbers. The current cycle snapshot includes named batting/bowling figures calculated from correction-resolved persisted deliveries and `match.predictionOpportunity`, which supplies the actual cycle ID, innings ID, batting team, and 1-based public over for the next open window. The Match Centre re-resolves the stable alias while connected and reloads the new cycle without a page refresh.
+
+When an innings ends early, pending predictions for future overs that never started settle to zero in the same transaction as the final delivery. Predictions for the over containing that final delivery use actual team runs, including extras.

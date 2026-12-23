@@ -51,6 +51,11 @@ function resolveDeliveryHistory(events: readonly PersistedDelivery[]): Effective
   return effective.sort((left, right) => left.orderSeq - right.orderSeq);
 }
 
+/** Returns the persisted history after applying corrections and voids, in original delivery order. */
+export function effectiveDeliveryEvents(events: readonly PersistedDelivery[]) {
+  return resolveDeliveryHistory(events).map(({ event }) => event);
+}
+
 function addExtra(extras: ExtrasBreakdown, event: PersistedDelivery) {
   switch (event.extraType) {
     case "WIDE": extras.wide += event.extraRuns; break;

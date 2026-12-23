@@ -36,6 +36,11 @@ function repository(initial: SimulatorMatch): SimulatorRepository & { created: P
       current = { ...current, innings: [...current.innings, entry] };
       return entry;
     },
+    async updateInningsTarget(input) {
+      const updated = current.innings.map((entry) => entry.id === input.inningsId ? { ...entry, targetRuns: input.targetRuns } : entry).find((entry) => entry.id === input.inningsId)!;
+      current = { ...current, innings: current.innings.map((entry) => entry.id === input.inningsId ? updated : entry) };
+      return updated;
+    },
     async loadLineup(teamId) { return teamId === "A" ? ["a1", "a2", "a3", "a4"] : ["b1", "b2", "b3", "b4"]; },
     async persist(command: DeliveryCommand) {
       const nextSeq = current.innings.flatMap((entry) => entry.balls).reduce((max, item) => Math.max(max, item.seq), 0) + 1;
@@ -83,6 +88,17 @@ describe("T20 simulator", () => {
     }
   });
 
+  it("does not rotate strike on a wide penalty alone", async () => {
+    const wide = ball({ seq: 1, legalDelivery: false, extraType: "WIDE", extraRuns: 1, totalRuns: 1, batterRuns: 0 });
+    const repo = repository(match([innings("i1", 1, "A", "B", "IN_PROGRESS", [wide])]));
+    const next = await runSimulatorStep(repo, "m", fixed(0.01));
+    assert.equal(next.status, "DELIVERY");
+    if (next.status === "DELIVERY") {
+      assert.equal(next.delivery.batterId, "a1");
+      assert.equal(next.delivery.nonStrikerId, "a2");
+    }
+  });
+
   it("switches teams and sets the second innings target to first score plus one", async () => {
     const first = innings("i1", 1, "A", "B", "COMPLETED", [
       ...Array.from({ length: 6 }, (_, index) => ball({ id: `x${index}`, seq: index + 1, deliveryIndex: index + 1, batterRuns: index === 0 ? 4 : 0, totalRuns: index === 0 ? 4 : 0 })),
@@ -91,6 +107,26 @@ describe("T20 simulator", () => {
     const step = await runSimulatorStep(repo, "m", fixed(0));
     assert.equal(step.status, "DELIVERY");
     assert.deepEqual(repo.created[0], { matchId: "m", inningsNumber: 2, battingTeamId: "B", bowlingTeamId: "A", oversLimit: 20, targetRuns: 5 });
+  });
+
+  it("sets the target on a pre-created second innings only after the first is complete", async () => {
+    const first = innings("i1", 1, "A", "B", "COMPLETED", Array.from({ length: 6 }, (_, index) => ball({ id: `first-${index}`, seq: index + 1, deliveryIndex: index + 1, batterRuns: index === 0 ? 4 : 0, totalRuns: index === 0 ? 4 : 0 })));
+    const second = innings("i2", 2, "B", "A", "NOT_STARTED", [], null);
+    const repo = repository(match([first, second]));
+    const step = await runSimulatorStep(repo, "m", fixed(0.1));
+    assert.equal(step.status, "DELIVERY");
+    if (step.status === "DELIVERY") assert.equal(step.delivery.inningsId, "i2");
+    assert.equal(repo.persisted.length, 1);
+    assert.equal(repo.created.length, 0);
+  });
+
+  it("uses a different bowler for each consecutive T20 over", async () => {
+    const completedOver = Array.from({ length: 6 }, (_, index) => ball({ id: `o${index}`, seq: index + 1, deliveryIndex: index + 1 }));
+    const first = innings("i1", 1, "A", "B", "IN_PROGRESS", completedOver);
+    const repo = repository(match([first]));
+    const step = await runSimulatorStep(repo, "m", fixed(0.1));
+    assert.equal(step.status, "DELIVERY");
+    if (step.status === "DELIVERY") assert.equal(step.delivery.bowlerId, "b2");
   });
 
   it("finishes a successful chase using the existing result calculation", async () => {

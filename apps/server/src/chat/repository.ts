@@ -7,7 +7,7 @@ export type ChatMessageEvent = {
   message: { id: string; user: { id: string; displayName: string }; text: string; createdAt: Date };
 };
 export class ChatRequestError extends Error {
-  constructor(readonly code: "MATCH_NOT_FOUND" | "USER_NOT_FOUND" | "RATE_LIMITED" | "CURSOR_INVALID") {
+  constructor(readonly code: "MATCH_NOT_FOUND" | "USER_NOT_FOUND" | "RATE_LIMITED" | "CURSOR_INVALID" | "RESERVATION_NOT_FOUND") {
     super(code); this.name = "ChatRequestError";
   }
 }
@@ -21,29 +21,40 @@ export class PrismaChatRepository {
     return (await this.db.match.findUnique({ where: { id: matchId }, select: { id: true } })) !== null;
   }
 
-  async submit(input: ChatModeratedSubmission) {
+  /** Reserves one rolling-window slot before calling a moderation provider. */
+  async reserve(input: { userId: string; matchId: string }) {
+    return this.db.$transaction(async (tx) => {
+      if (!await tx.match.findUnique({ where: { id: input.matchId }, select: { id: true } })) throw new ChatRequestError("MATCH_NOT_FOUND");
+      const users = await tx.$queryRaw<Array<{ id: string }>>`SELECT "id" FROM "User" WHERE "id" = ${input.userId} FOR UPDATE`;
+      if (users.length === 0) throw new ChatRequestError("USER_NOT_FOUND");
+      const counts = await tx.$queryRaw<Array<{ count: number }>>`
+        SELECT COUNT(*)::int AS "count" FROM "ChatMessage"
+        WHERE "userId" = ${input.userId} AND "createdAt" > NOW() - INTERVAL '10 seconds'
+      `;
+      if ((counts[0]?.count ?? 0) >= 5) throw new ChatRequestError("RATE_LIMITED");
+      const row = await tx.chatMessage.create({ data: {
+        matchId: input.matchId, userId: input.userId, text: "[moderation pending]",
+        moderationStatus: "REJECTED", moderationCategory: "PENDING",
+      }, select: { id: true } });
+      return row.id;
+    });
+  }
+
+  async finalize(input: ChatModeratedSubmission & { reservationId: string }) {
     let committed;
     try {
       committed = await this.db.$transaction(async (tx) => {
-        if (!await tx.match.findUnique({ where: { id: input.matchId }, select: { id: true } })) throw new ChatRequestError("MATCH_NOT_FOUND");
-        const users = await tx.$queryRaw<Array<{ id: string }>>`
-          SELECT "id" FROM "User" WHERE "id" = ${input.userId} FOR UPDATE
-        `;
-        if (users.length === 0) throw new ChatRequestError("USER_NOT_FOUND");
-        const counts = await tx.$queryRaw<Array<{ count: number }>>`
-          SELECT COUNT(*)::int AS "count" FROM "ChatMessage"
-          WHERE "userId" = ${input.userId} AND "createdAt" > NOW() - INTERVAL '10 seconds'
-        `;
-        if ((counts[0]?.count ?? 0) >= 5) throw new ChatRequestError("RATE_LIMITED");
-        const message = await tx.chatMessage.create({
+        const changed = await tx.chatMessage.updateMany({
+          where: { id: input.reservationId, matchId: input.matchId, userId: input.userId, moderationStatus: "REJECTED", moderationCategory: "PENDING" },
           data: {
-            matchId: input.matchId, userId: input.userId,
             text: input.approved ? input.text : "[removed by moderation]",
             moderationStatus: input.approved ? "APPROVED" : "REJECTED",
             moderationCategory: input.approved ? null : input.category,
           },
-          include: { user: { select: { id: true, name: true } } },
         });
+        if (!changed.count) throw new ChatRequestError("RESERVATION_NOT_FOUND");
+        const message = await tx.chatMessage.findUnique({ where: { id: input.reservationId }, include: { user: { select: { id: true, name: true } } } });
+        if (!message) throw new ChatRequestError("RESERVATION_NOT_FOUND");
         return { approved: input.approved, message };
       });
     } catch (error) {
@@ -61,6 +72,11 @@ export class PrismaChatRepository {
       return { approved: true as const, message: event.message };
     }
     return { approved: false as const };
+  }
+
+  async submit(input: ChatModeratedSubmission) {
+    const reservationId = await this.reserve({ userId: input.userId, matchId: input.matchId });
+    return this.finalize({ ...input, reservationId });
   }
 
   async history(matchId: string, limit: number, cursor?: string): Promise<ChatHistoryPage | null> {

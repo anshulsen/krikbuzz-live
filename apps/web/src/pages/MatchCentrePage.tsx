@@ -31,6 +31,8 @@ function useMatchCentre(matchId: string) {
   const [error, setError] = useState<ApiError | Error | null>(null)
   const [online, setOnline] = useState(typeof navigator === 'undefined' || navigator.onLine)
   const [socketState, setSocketState] = useState<'connecting' | 'connected' | 'reconnecting'>('connecting')
+  const [cycleVersion, setCycleVersion] = useState(0)
+  const persistedMatchIdRef = useRef<string | null>(null)
   const seqRef = useRef(0)
   const onlineRef = useRef(online)
   const snapshotSeqRef = useRef(0)
@@ -38,12 +40,22 @@ function useMatchCentre(matchId: string) {
   const retryTimer = useRef<number | undefined>(undefined)
   const refreshSnapshot = useCallback(async () => {
     const fresh = await getMatchSnapshot(matchId)
+    if (matchId === 'demo' && persistedMatchIdRef.current && persistedMatchIdRef.current !== fresh.match.id) {
+      persistedMatchIdRef.current = fresh.match.id
+      setCycleVersion((value) => value + 1)
+      return
+    }
     const seq = Math.max(0, fresh.match.nextBallSeq - 1)
     if (seq >= snapshotSeqRef.current && seq >= seqRef.current) {
       snapshotSeqRef.current = seq
       setSnapshot(fresh)
     }
   }, [matchId])
+  useEffect(() => {
+    if (matchId !== 'demo') return
+    const timer = window.setInterval(() => { void refreshSnapshot().catch(() => undefined) }, 2_000)
+    return () => window.clearInterval(timer)
+  }, [matchId, refreshSnapshot])
   const refreshChat = useCallback(async () => {
     try {
       const page = await getChatHistory(matchId, 50)
@@ -70,6 +82,7 @@ function useMatchCentre(matchId: string) {
       try {
         const initial = await getMatchSnapshot(matchId)
         if (disposed) return
+        persistedMatchIdRef.current = initial.match.id
         const initialSeq = Math.max(0, initial.match.nextBallSeq - 1)
         snapshotSeqRef.current = initialSeq
         setSnapshot(initial)
@@ -150,7 +163,7 @@ function useMatchCentre(matchId: string) {
     window.addEventListener('online', onlineHandler); window.addEventListener('offline', offlineHandler)
     void load()
     return () => { disposed = true; window.removeEventListener('online', onlineHandler); window.removeEventListener('offline', offlineHandler); window.clearTimeout(retryTimer.current); socket?.close() }
-  }, [matchId, refreshSnapshot, refreshChat])
+  }, [matchId, refreshSnapshot, refreshChat, cycleVersion])
 
   return { snapshot, balls, commentaries, chatMessages, chatError, refreshChat, leaderboardVersion, settlement, loading, error, online, socketState, retry: refreshSnapshot }
 }
@@ -163,6 +176,13 @@ export function MatchCentrePage() {
   const initialPanel: Panel = requestedPanel === 'scorecard' || requestedPanel === 'fanzone' ? requestedPanel : 'commentary'
   const [panel, setPanel] = useState<Panel>(initialPanel)
   const [inningsNumber, setInningsNumber] = useState(1)
+  const selectedCycleRef = useRef<string | null>(null)
+  const snapshotMatchId = snapshot?.match.id
+  useEffect(() => {
+    if (!snapshotMatchId) return
+    if (selectedCycleRef.current && selectedCycleRef.current !== snapshotMatchId) setInningsNumber(1)
+    selectedCycleRef.current = snapshotMatchId
+  }, [snapshotMatchId])
   const tabs = useRef<Array<HTMLButtonElement | null>>([])
   const innings = snapshot?.innings.find((entry) => entry.inningsNumber === inningsNumber) ?? snapshot?.innings.find((entry) => entry.inningsNumber === snapshot.match.currentInningsNumber) ?? snapshot?.innings.at(-1)
   useEffect(() => { setPanel(initialPanel) }, [initialPanel])
@@ -199,9 +219,18 @@ export function MatchCentrePage() {
     </section> : panel === 'scorecard' ? <section className="centre-panel" id="centre-panel-scorecard" role="tabpanel" aria-labelledby="centre-tab-scorecard" tabIndex={0}>
       <div className="centre-section-heading"><div><p className="eyebrow">Innings breakdown</p><h2>Scorecard</h2></div></div>
       {snapshot.innings.length > 0 && <div className="innings-switch" aria-label="Select innings">{snapshot.innings.map((item) => <button key={item.inningsNumber} type="button" aria-pressed={(innings?.inningsNumber ?? inningsNumber) === item.inningsNumber} onClick={() => setInningsNumber(item.inningsNumber)}>{item.battingTeam.shortName} · Innings {item.inningsNumber}</button>)}</div>}
-      {innings ? <><div className="scorecard-summary"><strong>{innings.score.totalRuns}/{innings.score.wickets}</strong><span>{innings.score.overs} overs</span><span>Run rate {innings.score.runRate?.toFixed(2) ?? '—'}</span><span>Extras {innings.score.extras.total}</span></div><div className="extras-line"><strong>Extras</strong><span>{innings.score.extras.total} (Wd {innings.score.extras.wide}, Nb {innings.score.extras.noBall}, B {innings.score.extras.bye}, LB {innings.score.extras.legBye}{innings.score.extras.penalty ? `, Pen ${innings.score.extras.penalty}` : ''})</span></div><EmptyState title="Player scorecard unavailable" description="The current match API provides aggregate innings totals and batter run totals keyed by player ID. It does not provide player display names, batting balls faced, boundaries, dismissals by batter, bowler figures, maidens or an innings lineup, so a named batting and bowling table cannot be shown accurately." />{innings.score.dismissedPlayerIds.length > 0 && <p className="scorecard-note">{innings.score.dismissedPlayerIds.length} wicket(s) recorded. Fall-of-wickets names and score context are not included in the current scorecard response.</p>}</> : <EmptyState title="No innings scorecard yet" description="An innings summary will appear once the match has persisted innings data." />}
-    </section> : <div id="centre-panel-fanzone" role="tabpanel" aria-labelledby="centre-tab-fanzone" tabIndex={0}><FanZone matchId={id} snapshot={snapshot} balls={balls} online={online} chatMessages={chatMessages} chatError={chatError} refreshChat={refreshChat} leaderboardVersion={leaderboardVersion} settlement={settlement} /></div>}
+      {innings ? <><div className="scorecard-summary"><strong>{innings.score.totalRuns}/{innings.score.wickets}</strong><span>{innings.score.overs} overs</span><span>Run rate {innings.score.runRate?.toFixed(2) ?? '—'}</span><span>Extras {innings.score.extras.total}</span></div><div className="extras-line"><strong>Extras</strong><span>{innings.score.extras.total} (Wd {innings.score.extras.wide}, Nb {innings.score.extras.noBall}, B {innings.score.extras.bye}, LB {innings.score.extras.legBye}{innings.score.extras.penalty ? `, Pen ${innings.score.extras.penalty}` : ''})</span></div><ScorecardTable innings={innings} /></> : <EmptyState title="No innings scorecard yet" description="An innings summary will appear once the match has persisted innings data." />}
+    </section> : <div id="centre-panel-fanzone" role="tabpanel" aria-labelledby="centre-tab-fanzone" tabIndex={0}><FanZone matchId={id} snapshot={snapshot} online={online} chatMessages={chatMessages} chatError={chatError} refreshChat={refreshChat} leaderboardVersion={leaderboardVersion} settlement={settlement} /></div>}
   </div>
+}
+
+function ScorecardTable({ innings }: { innings: MatchSnapshot['innings'][number] }) {
+  const figures = innings.scorecard
+  return <>
+    <div className="scorecard-block"><h3>Batting · {innings.battingTeam.name}</h3>{figures.batting.length ? <table className="scorecard-table"><thead><tr><th scope="col">Batter</th><th scope="col">R</th><th scope="col">B</th><th scope="col">4s</th><th scope="col">6s</th><th scope="col">SR</th></tr></thead><tbody>{figures.batting.map((row) => <tr key={row.playerId}><th scope="row"><strong>{row.name ?? 'Player unavailable'}</strong><small>{row.dismissal ?? 'not out'}</small></th><td>{row.runs}</td><td>{row.balls}</td><td>{row.fours}</td><td>{row.sixes}</td><td>{row.strikeRate?.toFixed(2) ?? '—'}</td></tr>)}</tbody></table> : <p className="scorecard-note">No persisted batting deliveries yet.</p>}</div>
+    <div className="scorecard-block"><h3>Bowling · {innings.bowlingTeam.name}</h3>{figures.bowling.length ? <table className="scorecard-table"><thead><tr><th scope="col">Bowler</th><th scope="col">O</th><th scope="col">M</th><th scope="col">R</th><th scope="col">W</th><th scope="col">Econ</th></tr></thead><tbody>{figures.bowling.map((row) => <tr key={row.playerId}><th scope="row">{row.name ?? 'Player unavailable'}</th><td>{row.overs}</td><td>{row.maidens}</td><td>{row.runs}</td><td>{row.wickets}</td><td>{row.economy?.toFixed(2) ?? '—'}</td></tr>)}</tbody></table> : <p className="scorecard-note">No persisted bowling deliveries yet.</p>}</div>
+    {figures.fallOfWickets.length > 0 && <div className="scorecard-block"><h3>Fall of wickets</h3><p className="fall-of-wickets">{figures.fallOfWickets.map((row) => `${row.wicket}-${row.score} (${row.playerName ?? 'Player unavailable'}, ${row.overs})`).join(' · ')}</p></div>}
+  </>
 }
 
 function scoreFor(snapshot: MatchSnapshot, teamId: string) {

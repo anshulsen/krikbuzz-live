@@ -7,12 +7,12 @@ import { PredictionRequestError, type PredictionRepository } from "../prediction
 const matchIdSchema = z.string().trim().min(1).max(30).regex(/^[A-Za-z0-9_-]+$/);
 const submitSchema = z.object({
   innings: z.number().int().min(1),
-  over: z.number().int().min(0),
+  over: z.number().int().min(1),
   bucket: z.enum(API_BUCKETS),
 }).strict();
 const lookupSchema = z.object({
   innings: z.string().regex(/^\d+$/).transform(Number).refine(Number.isSafeInteger).refine((value) => value >= 1),
-  over: z.string().regex(/^\d+$/).transform(Number).refine(Number.isSafeInteger).refine((value) => value >= 0),
+  over: z.string().regex(/^\d+$/).transform(Number).refine(Number.isSafeInteger).refine((value) => value >= 1),
 }).strict();
 
 function apiBucket(bucket: StoredPredictionBucket) {
@@ -26,6 +26,7 @@ function predictionError(response: import("express").Response, error: unknown) {
     case "INNINGS_NOT_FOUND": response.status(404).json({ error: { code: error.code, message: "Innings not found for this match" } }); break;
     case "DUPLICATE_PREDICTION": response.status(409).json({ error: { code: error.code, message: "You already predicted this over" } }); break;
     case "OVER_STARTED": response.status(409).json({ error: { code: error.code, message: "Predictions are locked after the over starts" } }); break;
+    case "OPPORTUNITY_CLOSED": response.status(409).json({ error: { code: error.code, message: "Predictions are open only for the next permitted over" } }); break;
     case "INNINGS_COMPLETED": response.status(409).json({ error: { code: error.code, message: "This innings is complete" } }); break;
     case "OVER_OUT_OF_RANGE": response.status(400).json({ error: { code: error.code, message: "Over is outside this innings limit" } }); break;
   }
@@ -38,14 +39,14 @@ export function createPredictionsRouter(repository: PredictionRepository, jwtSec
   router.post("/matches/:id/predictions", requireAuth(jwtSecret), requireRole("FAN"), async (request, response) => {
     const matchId = matchIdSchema.safeParse(request.params.id);
     const body = submitSchema.safeParse(request.body);
-    if (!matchId.success || !body.success) return response.status(400).json({ error: { code: "VALIDATION_ERROR", message: "Provide a match ID, innings, zero-based over, and supported bucket" } });
+    if (!matchId.success || !body.success) return response.status(400).json({ error: { code: "VALIDATION_ERROR", message: "Provide a match ID, innings, 1-based over, and supported bucket" } });
     try {
       const prediction = await repository.submit({
         userId: request.user!.id, matchId: matchId.data,
-        inningsNumber: body.data.innings, overIndex: body.data.over, bucket: body.data.bucket,
+        inningsNumber: body.data.innings, overIndex: body.data.over - 1, bucket: body.data.bucket,
       });
       return response.status(201).json({ prediction: {
-        id: prediction.id, innings: body.data.innings, over: prediction.overIndex,
+        id: prediction.id, innings: body.data.innings, over: body.data.over,
         bucket: apiBucket(prediction.bucket), points: prediction.points,
         status: prediction.status, submittedAt: prediction.submittedAt,
       } });
@@ -59,9 +60,9 @@ export function createPredictionsRouter(repository: PredictionRepository, jwtSec
   router.get("/matches/:id/predictions", requireAuth(jwtSecret), requireRole("FAN"), async (request, response) => {
     const matchId = matchIdSchema.safeParse(request.params.id);
     const query = lookupSchema.safeParse(request.query);
-    if (!matchId.success || !query.success) return response.status(400).json({ error: { code: "VALIDATION_ERROR", message: "Provide an innings number and zero-based over" } });
+    if (!matchId.success || !query.success) return response.status(400).json({ error: { code: "VALIDATION_ERROR", message: "Provide an innings number and 1-based over" } });
     try {
-      const result = await repository.getForUser(request.user!.id, matchId.data, query.data.innings, query.data.over);
+      const result = await repository.getForUser(request.user!.id, matchId.data, query.data.innings, query.data.over - 1);
       if (!result.matchExists) return response.status(404).json({ error: { code: "MATCH_NOT_FOUND", message: "Match not found" } });
       return response.status(200).json({ prediction: result.prediction });
     } catch (error) {
@@ -70,7 +71,7 @@ export function createPredictionsRouter(repository: PredictionRepository, jwtSec
     }
   });
 
-  router.get("/matches/:id/leaderboard", requireAuth(jwtSecret), async (request, response) => {
+  router.get("/matches/:id/leaderboard", async (request, response) => {
     const matchId = matchIdSchema.safeParse(request.params.id);
     if (!matchId.success) return response.status(400).json({ error: { code: "INVALID_MATCH_ID", message: "Invalid match ID" } });
     try {

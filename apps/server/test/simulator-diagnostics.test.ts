@@ -21,7 +21,7 @@ function activeMatch(): SimulatorMatch {
 
 const baseRepository = (): SimulatorRepository => ({
   loadMatch: async () => activeMatch(), createInnings: async () => { throw new Error("unexpected innings creation"); },
-  loadLineup: async (teamId) => teamId === "australia" ? ["bat-1", "bat-2"] : ["bowl-1"], persist: async () => undefined,
+  loadLineup: async (teamId) => teamId === "australia" ? ["bat-1", "bat-2"] : ["bowl-1", "bowl-2"], persist: async () => undefined,
 });
 
 describe("simulator diagnostic sanitization", () => {

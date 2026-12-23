@@ -73,6 +73,7 @@ export type SimulatorMatch = {
 export type SimulatorRepository = {
   loadMatch(matchId: string): Promise<SimulatorMatch | null>;
   createInnings(input: { matchId: string; inningsNumber: number; battingTeamId: string; bowlingTeamId: string; oversLimit: number; targetRuns: number | null }): Promise<{ id: string; inningsNumber: number; battingTeamId: string; bowlingTeamId: string; status: string; oversLimit: number | null; targetRuns: number | null; balls: PersistedDelivery[] }>;
+  updateInningsTarget(input: { inningsId: string; targetRuns: number }): Promise<{ id: string; inningsNumber: number; battingTeamId: string; bowlingTeamId: string; status: string; oversLimit: number | null; targetRuns: number | null; balls: PersistedDelivery[] }>;
   loadLineup(teamId: string): Promise<string[]>;
   persist(command: DeliveryCommand): Promise<unknown>;
 };
@@ -100,7 +101,9 @@ function currentBatters(events: readonly PersistedDelivery[], lineup: readonly s
   const outId = last.wicketType ? last.dismissedPlayerId ?? striker : null;
   if (outId === striker) striker = available.find((id) => id !== nonStriker) ?? striker;
   else if (outId === nonStriker) nonStriker = available.find((id) => id !== striker) ?? nonStriker;
-  if (last.totalRuns % 2 === 1) [striker, nonStriker] = [nonStriker, striker];
+  // Penalty runs on wides/no-balls do not by themselves change ends.
+  const completedRuns = last.batterRuns + (last.extraType === "BYE" || last.extraType === "LEG_BYE" ? last.extraRuns : 0);
+  if (completedRuns % 2 === 1) [striker, nonStriker] = [nonStriker, striker];
   const legalBalls = ordered.reduce((count, ball) => count + (ball.isVoided ? 0 : Number(ball.legalDelivery)), 0);
   if (last.legalDelivery && legalBalls % 6 === 0) [striker, nonStriker] = [nonStriker, striker];
   return { striker, nonStriker };
@@ -124,6 +127,14 @@ export async function runSimulatorStep(repository: SimulatorRepository, matchId:
     active = await repository.createInnings({ matchId, inningsNumber: 2, battingTeamId: first.bowlingTeamId, bowlingTeamId: first.battingTeamId, oversLimit: 20, targetRuns: firstScore.totalRuns + 1 });
     innings.push(active);
   }
+  if (active?.inningsNumber === 2 && active.targetRuns === null) {
+    const first = innings.find((entry) => entry.inningsNumber === 1);
+    if (!first || calculateInnings(first.balls, { oversLimit: first.oversLimit ?? 20, targetRuns: first.targetRuns, freeHitAfterNoBall: true }).status !== "COMPLETED") {
+      throw new Error("Second innings cannot start before the first innings is complete");
+    }
+    active = await repository.updateInningsTarget({ inningsId: active.id, targetRuns: calculateInnings(first.balls, { oversLimit: first.oversLimit ?? 20, targetRuns: first.targetRuns, freeHitAfterNoBall: true }).totalRuns + 1 });
+    innings = innings.map((entry) => entry.id === active!.id ? active! : entry);
+  }
   if (!active) {
     const scores = innings.map((entry) => ({ inningsNumber: entry.inningsNumber, battingTeamId: entry.battingTeamId, projection: calculateInnings(entry.balls, { oversLimit: entry.oversLimit ?? 20, targetRuns: entry.targetRuns }) }));
     return { status: "COMPLETED", result: calculateMatchResult(match.teamAId, match.teamBId, scores) };
@@ -132,7 +143,7 @@ export async function runSimulatorStep(repository: SimulatorRepository, matchId:
   const dismissed = calculateInnings(active.balls, { oversLimit: active.oversLimit ?? 20, targetRuns: active.targetRuns }).dismissedPlayerIds;
   const batters = currentBatters(active.balls, lineup, dismissed);
   const bowlers = await atSimulatorStage("lineup-loading", () => repository.loadLineup(active.bowlingTeamId));
-  if (!lineup.includes(batters.striker) || !lineup.includes(batters.nonStriker) || bowlers.length === 0) throw new Error("Match lineups do not contain valid active players");
+  if (!lineup.includes(batters.striker) || !lineup.includes(batters.nonStriker) || bowlers.length < 2) throw new Error("Match lineups do not contain valid active players and at least two bowlers");
   const legalBalls = calculateInnings(active.balls, { oversLimit: active.oversLimit ?? 20, targetRuns: active.targetRuns }).legalBalls;
   const overIndex = Math.floor(legalBalls / 6);
   const previous = [...active.balls].sort((a, b) => a.seq - b.seq).at(-1);
@@ -154,6 +165,9 @@ export function prismaSimulatorRepository(db: PrismaClient, simulatorOwnerId?: s
     },
     async createInnings(input) {
       return db.innings.create({ data: input, include: { balls: true } }) as never;
+    },
+    async updateInningsTarget(input) {
+      return db.innings.update({ where: { id: input.inningsId }, data: { targetRuns: input.targetRuns }, include: { balls: { orderBy: { seq: "asc" } } } }) as never;
     },
     async loadLineup(teamId) {
       const players = await db.player.findMany({ where: { teamId }, orderBy: { id: "asc" }, take: 11, select: { id: true } });

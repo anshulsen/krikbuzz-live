@@ -12,6 +12,7 @@ import { createAuthRouter } from "./routes/auth.js";
 import { createDemoLifecycle, initializeDemoInfrastructure } from "./cricket/demo-lifecycle.js";
 import { createMatchesRouter } from "./routes/matches.js";
 import { PrismaMatchData } from "./realtime/match-data.js";
+import { createDemoAliasMiddleware } from "./realtime/demo-alias.js";
 import { MatchHub } from "./realtime/match-hub.js";
 import { installMatchWebSocket } from "./realtime/websocket.js";
 import { PrismaPredictionRepository } from "./predictions/repository.js";
@@ -42,6 +43,7 @@ const authRepository: AuthRepository = {
 app.use("/api/auth", createAuthRouter(authRepository, env.JWT_SECRET));
 const matchData = new PrismaMatchData(prisma);
 const matchHub = new MatchHub(matchData);
+app.use("/api", createDemoAliasMiddleware(() => matchData.resolveMatchId("demo")));
 const demoLifecycle = createDemoLifecycle(prisma, env.DEMO_DELIVERY_DELAY_MS, (event) => {
   matchHub.publish(event);
   commentaryWorker.enqueue();

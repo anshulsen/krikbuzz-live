@@ -158,6 +158,15 @@
 .extras-line { display: flex; justify-content: space-between; gap: .8rem; padding: .85rem 0; border-bottom: 1px solid var(--color-line); font-size: .77rem; }
 .extras-line span { color: var(--color-text-secondary); text-align: right; }
 .scorecard-note { color: var(--color-text-muted); font-size: .76rem; }
+.scorecard-block { margin-top: 1.3rem; }
+.scorecard-block h3 { margin: 0 0 .45rem; color: var(--color-text-secondary); font-size: .7rem; font-weight: 750; letter-spacing: .06em; text-transform: uppercase; }
+.scorecard-table { width: 100%; border-collapse: collapse; table-layout: fixed; font-variant-numeric: tabular-nums; }
+.scorecard-table th, .scorecard-table td { padding: .5rem .22rem; border-bottom: 1px solid var(--color-line); color: var(--color-text-secondary); font-size: .69rem; text-align: right; }
+.scorecard-table thead th { color: var(--color-text-muted); font-size: .61rem; font-weight: 700; }
+.scorecard-table th:first-child { width: 42%; text-align: left; }
+.scorecard-table tbody th { overflow: hidden; color: var(--color-text-primary); font-size: .72rem; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
+.scorecard-table tbody th small { display: block; overflow: hidden; margin-top: .12rem; color: var(--color-text-muted); font-size: .59rem; font-weight: 450; text-overflow: ellipsis; white-space: nowrap; }
+.fall-of-wickets { margin: 0; color: var(--color-text-secondary); font-size: .72rem; line-height: 1.6; }
 .discovery-page { max-width: 66rem; margin-inline: auto; }
 .discovery-heading { max-width: 48rem; padding-bottom: 1.35rem; border-bottom: 1px solid var(--color-line); }
 .discovery-heading h1 { margin: 0; font-family: var(--font-display); font-size: clamp(3rem, 11vw, 5rem); font-weight: 700; letter-spacing: -.035em; line-height: .9; text-wrap: balance; }

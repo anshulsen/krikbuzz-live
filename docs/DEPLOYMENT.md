@@ -36,7 +36,7 @@ Use `/api/health/db` as readiness only after confirming the selected Linux host 
 
 Use `apps/web` as the Vercel project root and the Vite output directory `dist`. Set:
 
-- `VITE_API_BASE_URL=https://<backend-host>` (no trailing slash)
+- `VITE_API_URL=https://<backend-host>` (no trailing slash)
 
 The frontend derives `wss:` from an HTTPS API URL. The configured backend `CORS_ORIGINS` must include the exact Vercel production origin and any preview origins that should access the API. Prefer a deliberate preview allowlist over a wildcard.
 
@@ -53,4 +53,4 @@ The frontend derives `wss:` from an HTTPS API URL. The configured backend `CORS_
 - The previous Windows full-server run failed at Prisma TLS initialization, even though a standalone query using the same configured environment succeeded. This release checklist does not treat Windows evidence as Linux evidence.
 - Gemini provider success has not been confirmed in this workspace; distinguish `GEMINI` from `LOCAL_FALLBACK` in tests/logged application records.
 - WebSocket fanout and demo simulator ownership are process-local. One backend instance is required until shared pub/sub and a production ownership design are added.
-- Current persisted match snapshots do not include named batter/bowler read models, so avoid presenting a named full scorecard.
+- Batting and bowling figures in the Match Centre are calculated from persisted delivery events; current and non-striker identities appear once they are referenced by a persisted event.

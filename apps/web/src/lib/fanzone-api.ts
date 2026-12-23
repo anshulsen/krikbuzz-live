@@ -10,14 +10,14 @@ export type MatchAnswer = { supported: true; answer: string; claims: Array<{ fac
 function auth(token: string): HeadersInit { return { Authorization: `Bearer ${token}` } }
 
 export async function getMyPrediction(token: string, matchId: string, innings: number, over: number) {
-  const query = new URLSearchParams({ innings: String(innings), over: String(over) })
+  const query = new URLSearchParams({ innings: String(innings), over: String(over + 1) })
   return apiRequest<{ prediction: UserPrediction | null }>(`/api/matches/${encodeURIComponent(matchId)}/predictions?${query}`, { headers: auth(token) })
 }
 export async function submitPrediction(token: string, matchId: string, input: { innings: number; over: number; bucket: PredictionBucket }) {
-  return apiRequest<{ prediction: UserPrediction }>(`/api/matches/${encodeURIComponent(matchId)}/predictions`, { method: 'POST', headers: { ...auth(token), 'Content-Type': 'application/json' }, body: JSON.stringify(input) })
+  return apiRequest<{ prediction: UserPrediction }>(`/api/matches/${encodeURIComponent(matchId)}/predictions`, { method: 'POST', headers: { ...auth(token), 'Content-Type': 'application/json' }, body: JSON.stringify({ ...input, over: input.over + 1 }) })
 }
-export async function getLeaderboard(token: string, matchId: string) {
-  return apiRequest<{ leaderboard: LeaderboardEntry[] }>(`/api/matches/${encodeURIComponent(matchId)}/leaderboard`, { headers: auth(token) })
+export async function getLeaderboard(matchId: string) {
+  return apiRequest<{ leaderboard: LeaderboardEntry[] }>(`/api/matches/${encodeURIComponent(matchId)}/leaderboard`)
 }
 export async function getChatHistory(matchId: string, limit = 50, cursor?: string) {
   const query = new URLSearchParams({ limit: String(limit) })

@@ -38,6 +38,22 @@ type SettlementTransaction = {
   };
 };
 
+type UnbowledSettlementTransaction = {
+  prediction: { updateMany(args: unknown): Promise<{ count: number }> };
+};
+
+/** Predictions for innings overs that never began settle to zero when the innings ends early. */
+export async function settleUnbowledPredictionsInTransaction(
+  tx: UnbowledSettlementTransaction,
+  input: { matchId: string; inningsId: string; afterOverIndex: number },
+) {
+  const result = await tx.prediction.updateMany({
+    where: { matchId: input.matchId, inningsId: input.inningsId, overIndex: { gt: input.afterOverIndex }, status: "PENDING" },
+    data: { points: 0, status: "SETTLED", settledAt: new Date() },
+  });
+  return result.count;
+}
+
 /** Conditional state transition makes repeated settlements idempotent. */
 export async function settlePredictionsInTransaction(
   tx: SettlementTransaction,

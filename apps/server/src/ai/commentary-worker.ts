@@ -2,11 +2,14 @@ import { GeminiServiceError, type GeminiFailureClass, type GeminiJsonClient } fr
 import { PrismaAiFacts } from "./facts.js";
 import { PrismaCommentaryRepository, type CommentaryJob } from "./commentary-repository.js";
 
-const SYSTEM = `Select only persisted cricket facts for a one-line match commentary. The input facts are authoritative. Do not add facts, names, numbers, causes, or events. Return JSON only: {"factIds":["..." ]}. Select one to three exact fact IDs from the provided list.`;
-type CommentarySelection = { factIds?: unknown };
+const SYSTEM = `Write one concise cricket commentary line using only the supplied batter, bowler, and delivery outcome. Do not add a score, statistic, player, fielding detail, cause, or event that is not present. Return JSON only as {"line":"..."}.`;
+type CommentaryLine = { line?: unknown };
+type BallFacts = { facts: Array<{ factId: string; value: string | number | boolean | null; display: string }>; seq: number; cacheKey: string; fallbackLine: string; names: string[] };
 
-function fallbackLine(facts: Array<{ display: string }>) {
-  return facts.map((fact) => fact.display).join(". ").slice(0, 240) || "A delivery has been recorded in the match.";
+export function validCommentaryLine(line: unknown, facts: BallFacts) {
+  if (typeof line !== "string" || line.trim().length < 8 || line.trim().length > 240 || /[\r\n\u0000-\u001f]/.test(line)) return false;
+  const allowedNumbers = new Set(JSON.stringify(facts.facts).match(/\b\d+(?:\.\d+)?\b/g) ?? []);
+  return (line.match(/\b\d+(?:\.\d+)?\b/g) ?? []).every((number) => allowedNumbers.has(number));
 }
 
 export class CommentaryWorker {
@@ -14,6 +17,7 @@ export class CommentaryWorker {
   private stopping = false;
   private currentTick: Promise<void> | undefined;
   private readonly inFlight = new Set<Promise<void>>();
+  private readonly lineCache = new Map<string, { text: string; source: "GEMINI" | "LOCAL_FALLBACK" }>();
   constructor(
     private readonly repository: Pick<PrismaCommentaryRepository, "reconcile" | "claim" | "publish" | "retry">,
     private readonly facts: Pick<PrismaAiFacts, "forBall">,
@@ -65,25 +69,23 @@ export class CommentaryWorker {
 
   private async process(job: CommentaryJob) {
     try {
-      const persisted = await this.facts.forBall(job.matchId, job.ballId);
+      const persisted = await this.facts.forBall(job.matchId, job.ballId) as BallFacts | null;
       if (!persisted) { await this.repository.retry(job, "PERSISTED_FACTS_UNAVAILABLE", this.options.maxAttempts); return; }
-      let text: string; let source: "GEMINI" | "LOCAL_FALLBACK" = "GEMINI";
-      try {
-        const result = await this.gemini.generateJson<CommentarySelection>(SYSTEM, { facts: persisted.facts });
-        if (!Array.isArray(result.factIds) || result.factIds.length < 1 || result.factIds.length > 3 || result.factIds.some((id) => typeof id !== "string")) {
-          throw new GeminiServiceError("MALFORMED");
+      let line = this.lineCache.get(persisted.cacheKey);
+      if (!line) {
+        try {
+          const result = await this.gemini.generateJson<CommentaryLine>(SYSTEM, { batter: persisted.facts[0]?.value, bowler: persisted.facts[1]?.value, outcome: persisted.facts[2]?.value });
+          if (typeof result.line !== "string" || !validCommentaryLine(result.line, persisted)) throw new GeminiServiceError("MALFORMED");
+          line = { text: result.line.trim(), source: "GEMINI" };
+        } catch (error) {
+          const failureClass: GeminiFailureClass = error instanceof GeminiServiceError ? error.failureClass : "UNAVAILABLE";
+          if (job.attempts < this.options.maxAttempts) { await this.repository.retry(job, failureClass, this.options.maxAttempts); return; }
+          line = { text: persisted.fallbackLine, source: "LOCAL_FALLBACK" };
         }
-        const byId = new Map(persisted.facts.map((fact) => [fact.factId, fact]));
-        const selected = result.factIds.map((id) => byId.get(id as string));
-        if (selected.some((fact) => !fact) || new Set(result.factIds).size !== result.factIds.length) throw new GeminiServiceError("MALFORMED");
-        text = fallbackLine(selected as Array<{ display: string }>);
-      } catch (error) {
-        const failureClass: GeminiFailureClass = error instanceof GeminiServiceError ? error.failureClass : "UNAVAILABLE";
-        if (job.attempts < this.options.maxAttempts) { await this.repository.retry(job, failureClass, this.options.maxAttempts); return; }
-        source = "LOCAL_FALLBACK";
-        text = fallbackLine(persisted.facts);
+        this.lineCache.set(persisted.cacheKey, line);
+        if (this.lineCache.size > 1_000) this.lineCache.delete(this.lineCache.keys().next().value!);
       }
-      await this.repository.publish(job, text, source, persisted.seq);
+      await this.repository.publish(job, line.text, line.source, persisted.seq);
     } catch (error) {
       console.error("AI commentary job failed", { matchId: job.matchId, ballId: job.ballId, name: error instanceof Error ? error.name : "UnknownError" });
       await this.repository.retry(job, "PROCESSING_ERROR", this.options.maxAttempts).catch((retryError: unknown) => {

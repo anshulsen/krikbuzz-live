@@ -1,11 +1,63 @@
 import type { PrismaClient } from "../generated/prisma/client.js";
+import { calculateInnings, effectiveDeliveryEvents } from "../cricket/scoring.js";
+import type { PersistedDelivery } from "../cricket/types.js";
+import { DEMO_CYCLE_ID_PREFIX, DEMO_MATCH_ID } from "../cricket/demo-seed.js";
 import { toStoredBucket, type ApiPredictionBucket, type StoredPredictionBucket } from "./settlement.js";
 
 export class PredictionRequestError extends Error {
-  constructor(readonly code: "MATCH_NOT_FOUND" | "INNINGS_NOT_FOUND" | "INNINGS_COMPLETED" | "OVER_OUT_OF_RANGE" | "OVER_STARTED" | "DUPLICATE_PREDICTION") {
+  constructor(readonly code: "MATCH_NOT_FOUND" | "INNINGS_NOT_FOUND" | "INNINGS_COMPLETED" | "OVER_OUT_OF_RANGE" | "OVER_STARTED" | "OPPORTUNITY_CLOSED" | "DUPLICATE_PREDICTION") {
     super(code);
     this.name = "PredictionRequestError";
   }
+}
+
+export type PredictionStateInnings = {
+  id: string; inningsNumber: number; status: string; oversLimit: number | null; targetRuns: number | null; balls: PersistedDelivery[];
+};
+export type PredictionStateMatch = {
+  id: string; status: string; source: string; format: string; currentInningsNumber: number | null; createdAt: Date; innings: PredictionStateInnings[];
+};
+export type PredictionOpportunity = { inningsNumber: number; overIndex: number };
+
+/** Derives the only open 1-based public prediction over from persisted deliveries. */
+export function nextPredictionOpportunity(match: PredictionStateMatch): PredictionOpportunity | null {
+  if (match.status === "COMPLETED" || match.status === "ABANDONED") return null;
+  const ordered = [...match.innings].sort((a, b) => a.inningsNumber - b.inningsNumber);
+  let active = match.currentInningsNumber === null ? undefined : ordered.find((entry) => entry.inningsNumber === match.currentInningsNumber);
+  if (active) {
+    const state = calculateInnings(active.balls, { oversLimit: active.oversLimit, targetRuns: active.targetRuns, freeHitAfterNoBall: match.format !== "TEST" });
+    if (state.status === "COMPLETED") active = undefined;
+  }
+  active ??= ordered.find((entry) => calculateInnings(entry.balls, {
+    oversLimit: entry.oversLimit, targetRuns: entry.targetRuns, freeHitAfterNoBall: match.format !== "TEST",
+  }).status !== "COMPLETED");
+  if (!active) return null;
+
+  const state = calculateInnings(active.balls, { oversLimit: active.oversLimit, targetRuns: active.targetRuns, freeHitAfterNoBall: match.format !== "TEST" });
+  const nextInnings = () => ordered.find((entry) => entry.inningsNumber > active!.inningsNumber && calculateInnings(entry.balls, {
+    oversLimit: entry.oversLimit, targetRuns: entry.targetRuns, freeHitAfterNoBall: match.format !== "TEST",
+  }).status !== "COMPLETED");
+  if (state.status === "COMPLETED") {
+    const next = nextInnings();
+    return next ? { inningsNumber: next.inningsNumber, overIndex: 0 } : null;
+  }
+
+  const overStarted = effectiveDeliveryEvents(active.balls).some((ball) => ball.overIndex === state.completedOvers);
+  const overIndex = state.completedOvers + Number(overStarted);
+  if (active.oversLimit !== null && overIndex >= active.oversLimit) {
+    const next = nextInnings();
+    return next ? { inningsNumber: next.inningsNumber, overIndex: 0 } : null;
+  }
+  return { inningsNumber: active.inningsNumber, overIndex };
+}
+
+function isDemoMatch(id: string) {
+  return id === DEMO_MATCH_ID || id.startsWith(DEMO_CYCLE_ID_PREFIX);
+}
+
+export function nextDemoCycleOpportunity(match: Pick<PredictionStateMatch, "id" | "status" | "source" | "format">, hasCompletedPredecessor: boolean, predecessorStillLive: boolean): PredictionOpportunity | null {
+  if (!isDemoMatch(match.id) || match.source !== "SIMULATED" || match.format !== "T20" || match.status !== "SCHEDULED" || !hasCompletedPredecessor || predecessorStillLive) return null;
+  return { inningsNumber: 1, overIndex: 0 };
 }
 
 export type PredictionInput = { userId: string; matchId: string; inningsNumber: number; overIndex: number; bucket: ApiPredictionBucket };
@@ -42,6 +94,47 @@ export class PrismaPredictionRepository implements PredictionRepository {
         if (innings.oversLimit !== null && input.overIndex >= innings.oversLimit) throw new PredictionRequestError("OVER_OUT_OF_RANGE");
         const firstBall = await tx.ball.findFirst({ where: { inningsId: innings.id, overIndex: input.overIndex }, select: { id: true } });
         if (firstBall) throw new PredictionRequestError("OVER_STARTED");
+
+        // Match-row locking serializes this decision against delivery persistence, which also locks the innings then match.
+        await tx.$queryRaw<Array<{ id: string }>>`SELECT "id" FROM "Match" WHERE "id" = ${input.matchId} FOR UPDATE`;
+        const match = await tx.match.findUnique({
+          where: { id: input.matchId },
+          include: { innings: { include: { balls: { orderBy: { seq: "asc" } } }, orderBy: { inningsNumber: "asc" } } },
+        }) as unknown as PredictionStateMatch | null;
+        if (!match) throw new PredictionRequestError("MATCH_NOT_FOUND");
+
+        let opportunity = nextPredictionOpportunity(match);
+        if (match.status === "SCHEDULED" && isDemoMatch(match.id)) {
+          opportunity = null;
+        }
+        if (match.status === "SCHEDULED" && isDemoMatch(match.id) && input.inningsNumber === 1 && input.overIndex === 0) {
+          const liveCycle = await tx.match.findFirst({
+            where: {
+              id: { not: match.id },
+              OR: [{ id: DEMO_MATCH_ID }, { id: { startsWith: DEMO_CYCLE_ID_PREFIX } }],
+              source: "SIMULATED", format: "T20", status: "LIVE",
+            },
+            select: { id: true },
+          });
+          let predecessorStillLive = false;
+          if (liveCycle) {
+            const lockedCycle = await tx.$queryRaw<Array<{ status: string }>>`SELECT "status"::text AS "status" FROM "Match" WHERE "id" = ${liveCycle.id} FOR UPDATE`;
+            predecessorStillLive = lockedCycle[0]?.status === "LIVE";
+          }
+          const predecessor = predecessorStillLive ? null : await tx.match.findFirst({
+            where: {
+              id: { not: match.id },
+              OR: [{ id: DEMO_MATCH_ID }, { id: { startsWith: DEMO_CYCLE_ID_PREFIX } }],
+              source: "SIMULATED", format: "T20", status: "COMPLETED", createdAt: { lt: match.createdAt },
+            },
+            orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+            select: { id: true },
+          });
+          opportunity = nextDemoCycleOpportunity(match, Boolean(predecessor), predecessorStillLive);
+        }
+        if (!opportunity || opportunity.inningsNumber !== input.inningsNumber || opportunity.overIndex !== input.overIndex) {
+          throw new PredictionRequestError("OPPORTUNITY_CLOSED");
+        }
         return tx.prediction.create({ data: {
           userId: input.userId, matchId: input.matchId, inningsId: innings.id,
           overIndex: input.overIndex, bucket: toStoredBucket(input.bucket),
@@ -67,7 +160,7 @@ export class PrismaPredictionRepository implements PredictionRepository {
     });
     const bucket: ApiPredictionBucket | null = prediction ? (prediction.bucket === "ZERO_TO_FIVE" ? "0-5" : prediction.bucket === "SIX_TO_TEN" ? "6-10" : "11+") : null;
     return { matchExists: true, prediction: prediction && bucket ? {
-      id: prediction.id, innings: inningsNumber, over: prediction.overIndex,
+      id: prediction.id, innings: inningsNumber, over: prediction.overIndex + 1,
       bucket,
       points: prediction.points, status: prediction.status, submittedAt: prediction.submittedAt, settledAt: prediction.settledAt,
     } : null };

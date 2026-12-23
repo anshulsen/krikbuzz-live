@@ -3,7 +3,7 @@ import type { CommittedBallEvent } from "../cricket/persistence.js";
 import type { LeaderboardUpdateEvent } from "../predictions/settlement.js";
 import type { ChatMessageEvent } from "../chat/repository.js";
 import type { CommentaryEvent } from "../ai/commentary-repository.js";
-import type { MatchEventSource } from "./match-data.js";
+import { isDemoMatchId, type MatchEventSource } from "./match-data.js";
 
 type Mode = "buffering" | "live";
 type AuxiliaryEvent = LeaderboardUpdateEvent | ChatMessageEvent | CommentaryEvent;
@@ -18,9 +18,11 @@ export class MatchHub {
 
   publish(event: CommittedBallEvent | AuxiliaryEvent) {
     if (event.type !== "ball") {
-      const clients = this.subscribers.get(event.matchId);
-      if (!clients) return;
-      for (const subscriber of [...clients.values()]) {
+      const clients = new Set([
+        ...(this.subscribers.get(event.matchId)?.values() ?? []),
+        ...(isDemoMatchId(event.matchId) ? this.subscribers.get("demo")?.values() ?? [] : []),
+      ]);
+      for (const subscriber of clients) {
         if (subscriber.closed) continue;
         if (subscriber.mode === "buffering") {
           subscriber.auxiliary.push(event);
@@ -30,9 +32,11 @@ export class MatchHub {
       return;
     }
     if (!Number.isSafeInteger(event.seq) || event.seq < 1) return;
-    const clients = this.subscribers.get(event.matchId);
-    if (!clients) return;
-    for (const subscriber of [...clients.values()]) {
+    const clients = new Set([
+      ...(this.subscribers.get(event.matchId)?.values() ?? []),
+      ...(isDemoMatchId(event.matchId) ? this.subscribers.get("demo")?.values() ?? [] : []),
+    ]);
+    for (const subscriber of clients) {
       if (subscriber.closed) continue;
       if (subscriber.mode === "buffering") {
         if (event.seq > subscriber.lastSent) subscriber.buffered.set(event.seq, event);
@@ -64,7 +68,7 @@ export class MatchHub {
         const page = await this.source.readPage(matchId, cursor, highWater, PAGE_SIZE);
         if (page.length === 0) throw new Error("History page missing before replay high-water sequence");
         for (const event of page) {
-          if (event.seq <= cursor || event.seq > highWater || event.matchId !== matchId) throw new Error("Invalid replay page ordering or match scope");
+          if (event.seq <= cursor || event.seq > highWater || !this.matchesRoom(subscriber, event.matchId)) throw new Error("Invalid replay page ordering or match scope");
           this.deliver(subscriber, event);
           if (subscriber.closed) return;
           cursor = event.seq;
@@ -108,7 +112,7 @@ export class MatchHub {
   }
 
   private queueOrdered(subscriber: Subscriber, event: CommittedBallEvent) {
-    if (event.matchId !== subscriber.matchId || event.seq <= subscriber.lastSent) return;
+    if (!this.matchesRoom(subscriber, event.matchId) || event.seq <= subscriber.lastSent) return;
     subscriber.ordered.set(event.seq, event);
     if (subscriber.ordered.size > MAX_RECOVERY_EVENTS) {
       this.closeSlow(subscriber);
@@ -120,6 +124,10 @@ export class MatchHub {
       this.deliver(subscriber, next);
       if (subscriber.closed) return;
     }
+  }
+
+  private matchesRoom(subscriber: Subscriber, eventMatchId: string) {
+    return subscriber.matchId === "demo" ? isDemoMatchId(eventMatchId) : subscriber.matchId === eventMatchId;
   }
 
   private deliver(subscriber: Subscriber, event: CommittedBallEvent) {

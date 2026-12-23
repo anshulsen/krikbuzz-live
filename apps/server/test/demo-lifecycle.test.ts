@@ -49,6 +49,7 @@ function seedDb() {
         const row = { ...data, nextBallSeq: data.nextBallSeq ?? 1, createdAt: new Date(matchCreates), innings: [] };
         matches.set(row.id, row); return row;
       },
+      async update({ where, data }: any) { const row = { ...matches.get(where.id), ...data }; matches.set(where.id, row); return row; },
     },
     async $transaction(fn: (tx: any) => Promise<unknown>) {
       const previous = transactionTail;
@@ -79,9 +80,11 @@ describe("demo match setup and lifecycle", () => {
     assert.equal(created.created, true); assert.equal(created.match.id, DEMO_MATCH_ID);
     assert.equal(created.match.source, "SIMULATED"); assert.equal(created.match.status, "LIVE");
     assert.equal(created.match.venue, "Krikbuzz Demo Oval (Fictional)");
-    assert.equal(store.firstInnings.battingTeamId, "team-ind"); assert.equal(store.firstInnings.bowlingTeamId, "team-aus");
-    assert.equal(store.firstInnings.oversLimit, 20); assert.equal(store.firstInnings.status, "NOT_STARTED");
-    assert.equal((await ensureDemoMatch(store.db)).created, false); assert.equal(store.matchCreates, 1);
+    assert.equal(created.match.innings[0].battingTeamId, "team-ind"); assert.equal(created.match.innings[0].bowlingTeamId, "team-aus");
+    assert.equal(created.match.innings[0].oversLimit, 20); assert.equal(created.match.innings[0].status, "NOT_STARTED");
+    const next = [...store.matches.values()].find((match) => match.id !== created.match.id);
+    assert.equal(next?.status, "SCHEDULED"); assert.equal(next?.innings[0].inningsNumber, 1);
+    assert.equal((await ensureDemoMatch(store.db)).created, false); assert.equal(store.matchCreates, 2);
   });
   it("creates and then reuses a new retained cycle after completion with increasing sequence", async () => {
     const store = seedDb();
@@ -103,7 +106,7 @@ describe("demo match setup and lifecycle", () => {
     const third = await ensureDemoMatch(store.db);
     assert.notEqual(third.match.id, next.match.id);
     assert.equal(third.match.nextBallSeq, 171);
-    assert.equal(store.matchCreates, 3);
+    assert.equal(store.matchCreates, 4);
   });
   it("creates only one cycle when two server startups race", async () => {
     const store = seedDb();
@@ -111,8 +114,8 @@ describe("demo match setup and lifecycle", () => {
     store.matches.get(completed.match.id).status = "COMPLETED";
     const cycles = await Promise.all([ensureDemoMatch(store.db), ensureDemoMatch(store.db)]);
     assert.equal(cycles[0].match.id, cycles[1].match.id);
-    assert.equal(cycles.filter((cycle) => cycle.created).length, 1);
-    assert.equal(store.matchCreates, 2);
+    assert.ok(cycles.every((cycle) => !cycle.created));
+    assert.equal(store.matchCreates, 3);
   });
   it("stops a lifecycle without a rollover provider when a match completes", async () => {
     const setup = lifecycle({ step: async () => ({ status: "COMPLETED" }) });

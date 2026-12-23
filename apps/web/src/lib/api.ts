@@ -100,9 +100,24 @@ export type MatchSnapshot = {
     winnerTeamId: string | null
     resultSummary: string | null
     nextBallSeq: number
+    nextCycleId: string | null
+    nextCycleInningsId: string | null
+    predictionOpportunity: {
+      matchId: string
+      inningsId: string
+      inningsNumber: number
+      over: number
+      battingTeam: TeamSummary
+    } | null
   }
-  innings: Array<MatchListItem['innings'][number] & { id: string }>
+  innings: Array<MatchListItem['innings'][number] & { id: string; scorecard: InningsScorecard }>
   result: MatchListItem['result']
+}
+
+export type InningsScorecard = {
+  batting: Array<{ playerId: string; name: string | null; dismissal: string | null; runs: number; balls: number; fours: number; sixes: number; strikeRate: number | null }>
+  bowling: Array<{ playerId: string; name: string | null; legalBalls: number; overs: string; maidens: number; runs: number; wickets: number; economy: number | null }>
+  fallOfWickets: Array<{ wicket: number; playerId: string | null; playerName: string | null; score: number; overs: string }>
 }
 
 export class ApiError extends Error {

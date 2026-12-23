@@ -1,9 +1,9 @@
 import type { PrismaClient } from "../generated/prisma/client.js";
 import type { DeliveryCommand } from "./types.js";
-import { calculateInnings, calculateOver } from "./scoring.js";
+import { calculateInnings, calculateOver, effectiveDeliveryEvents } from "./scoring.js";
 import { calculateMatchResult } from "./result.js";
 import { DeliveryValidationError, validateDelivery } from "./validation.js";
-import { settlePredictionsInTransaction, type LeaderboardUpdateEvent } from "../predictions/settlement.js";
+import { settlePredictionsInTransaction, settleUnbowledPredictionsInTransaction, type LeaderboardUpdateEvent } from "../predictions/settlement.js";
 
 /** Persists one delivery/correction and its derived innings status atomically. */
 export type CommittedBallEvent = { type: "ball"; matchId: string; seq: number; ball: Record<string, unknown> };
@@ -74,6 +74,16 @@ export async function persistDelivery(db: PrismaClient, input: DeliveryCommand, 
         type: "leaderboard_update", matchId: command.matchId, inningsId: innings.id,
         overIndex: command.overIndex, actualRuns: overProjection.totalRuns, settledCount,
       };
+    }
+    if (projection.status === "COMPLETED") {
+      const lastBattedOver = Math.max(-1, ...effectiveDeliveryEvents(events).map((event) => event.overIndex));
+      const unbowledCount = await settleUnbowledPredictionsInTransaction(tx, { matchId: command.matchId, inningsId: innings.id, afterOverIndex: lastBattedOver });
+      if (unbowledCount > 0) {
+        predictionSettlement = {
+          type: "leaderboard_update", matchId: command.matchId, inningsId: innings.id,
+          overIndex: lastBattedOver, actualRuns: 0, settledCount: (predictionSettlement?.settledCount ?? 0) + unbowledCount,
+        };
+      }
     }
     const now = new Date();
 

@@ -3,7 +3,7 @@ import { z } from "zod";
 import { GeminiServiceError } from "../ai/gemini.js";
 import { AskMatchService, InvalidMatchAnswer, UnsupportedMatchQuestion } from "../ai/ask.js";
 import type { PrismaCommentaryRepository } from "../ai/commentary-repository.js";
-import { requireAuth } from "../middleware/auth.js";
+import { requireAuth, requireRole } from "../middleware/auth.js";
 
 const matchIdSchema = z.string().trim().min(1).max(30).regex(/^[A-Za-z0-9_-]+$/);
 const questionSchema = z.string().trim().min(1).max(500).refine((value) => !/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/.test(value));
@@ -12,7 +12,7 @@ const cursorSchema = z.string().min(1).max(30).regex(/^[A-Za-z0-9_-]+$/);
 
 export function createAiRouter(ask: AskMatchService, commentary: Pick<PrismaCommentaryRepository, "history">, jwtSecret: string) {
   const router = Router();
-  router.post("/matches/:id/ask", requireAuth(jwtSecret), async (request, response) => {
+  router.post("/matches/:id/ask", requireAuth(jwtSecret), requireRole("FAN"), async (request, response) => {
     const matchId = matchIdSchema.safeParse(request.params.id);
     const body = z.object({ question: questionSchema }).strict().safeParse(request.body);
     if (!matchId.success || !body.success) return response.status(400).json({ error: { code: "VALIDATION_ERROR", message: "Provide a question of 1 to 500 valid characters" } });

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { PrismaClient } from "../generated/prisma/client.js";
+import type { Prisma, PrismaClient } from "../generated/prisma/client.js";
 
 type Role = "BATTER" | "WICKET_KEEPER" | "ALL_ROUNDER" | "BOWLER";
 const countries = [
@@ -73,19 +73,14 @@ export async function ensureDemoMatch(db: PrismaClient) {
     const existing = await tx.match.findUnique({ where: { id: DEMO_MATCH_ID }, include: { innings: true } });
     if (existing) {
       validate(existing);
-      if (existing.status !== "COMPLETED" && existing.status !== "ABANDONED") return { match: existing, created: false };
+      if (existing.status !== "COMPLETED" && existing.status !== "ABANDONED") {
+        await ensureScheduledCycle(tx, teamIds, existing.nextBallSeq);
+        return { match: existing, created: false };
+      }
     } else {
-      const created = await tx.match.create({ data: {
-        id: DEMO_MATCH_ID, source: "SIMULATED", format: "T20", status: "LIVE",
-        teamAId: teamIds.IND, teamBId: teamIds.AUS, venue: "Krikbuzz Demo Oval (Fictional)",
-        tossWinnerTeamId: teamIds.IND, tossDecision: "BAT", currentInningsNumber: 1,
-        resultSummary: "Simulated demo fixture; not an official cricket score.",
-      } });
-      const firstInnings = await tx.innings.create({ data: {
-        matchId: created.id, inningsNumber: 1, battingTeamId: teamIds.IND,
-        bowlingTeamId: teamIds.AUS, status: "NOT_STARTED", oversLimit: 20,
-      } });
-      return { match: { ...created, innings: [firstInnings] }, created: true };
+      const created = await createDemoCycle(tx, teamIds, DEMO_MATCH_ID, "LIVE", 1);
+      await ensureScheduledCycle(tx, teamIds, created.nextBallSeq);
+      return { match: created, created: true };
     }
 
     const activeCycle = await tx.match.findFirst({
@@ -96,11 +91,18 @@ export async function ensureDemoMatch(db: PrismaClient) {
       include: { innings: true },
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     });
-    if (activeCycle) return { match: activeCycle, created: false };
+    if (activeCycle) {
+      await ensureScheduledCycle(tx, teamIds, activeCycle.nextBallSeq);
+      return { match: activeCycle, created: false };
+    }
 
     const cycleHistory = await tx.match.findMany({
       where: { id: { startsWith: DEMO_CYCLE_ID_PREFIX }, source: "SIMULATED", format: "T20", teamAId: teamIds.IND, teamBId: teamIds.AUS },
       select: { id: true, nextBallSeq: true },
+    });
+    const scheduled = await tx.match.findFirst({
+      where: { id: { startsWith: DEMO_CYCLE_ID_PREFIX }, source: "SIMULATED", format: "T20", status: "SCHEDULED", teamAId: teamIds.IND, teamBId: teamIds.AUS },
+      include: { innings: true }, orderBy: [{ createdAt: "asc" }, { id: "asc" }],
     });
     const previousMatchIds = [...cycleHistory.map((cycle) => cycle.id), ...(existing ? [existing.id] : [])];
     const previousMaxSeq = previousMatchIds.length
@@ -108,18 +110,46 @@ export async function ensureDemoMatch(db: PrismaClient) {
       : { _max: { seq: null } };
     const nextBallSeq = Math.max(1, existing?.nextBallSeq ?? 1, ...cycleHistory.map((cycle) => cycle.nextBallSeq), (previousMaxSeq._max.seq ?? 0) + 1);
 
-    const cycleId = newDemoCycleId();
-    const match = await tx.match.create({ data: {
-      id: cycleId, source: "SIMULATED", format: "T20", status: "LIVE",
-      teamAId: teamIds.IND, teamBId: teamIds.AUS, venue: "Krikbuzz Demo Oval (Fictional)",
-      tossWinnerTeamId: teamIds.IND, tossDecision: "BAT", currentInningsNumber: 1,
-      nextBallSeq,
-      resultSummary: "Simulated demo fixture; not an official cricket score.",
-    } });
-    const firstInnings = await tx.innings.create({ data: {
-      matchId: match.id, inningsNumber: 1, battingTeamId: teamIds.IND,
-      bowlingTeamId: teamIds.AUS, status: "NOT_STARTED", oversLimit: 20,
-    } });
-    return { match: { ...match, innings: [firstInnings] }, created: true };
+    let match;
+    if (scheduled) {
+      match = await tx.match.update({ where: { id: scheduled.id }, data: { status: "LIVE", nextBallSeq, startedAt: null, completedAt: null, currentInningsNumber: 1, resultType: null, winnerTeamId: null, resultSummary: "Simulated demo fixture; not an official cricket score." }, include: { innings: true } });
+      const first = match.innings.find((innings) => innings.inningsNumber === 1);
+      if (!first) await tx.innings.create({ data: { matchId: match.id, inningsNumber: 1, battingTeamId: teamIds.IND, bowlingTeamId: teamIds.AUS, status: "NOT_STARTED", oversLimit: 20 } });
+      const second = match.innings.find((innings) => innings.inningsNumber === 2);
+      if (!second) await tx.innings.create({ data: { matchId: match.id, inningsNumber: 2, battingTeamId: teamIds.AUS, bowlingTeamId: teamIds.IND, status: "NOT_STARTED", oversLimit: 20 } });
+    } else {
+      match = await createDemoCycle(tx, teamIds, newDemoCycleId(), "LIVE", nextBallSeq);
+    }
+    await ensureScheduledCycle(tx, teamIds, nextBallSeq);
+    return { match, created: !scheduled };
   });
+}
+
+async function createDemoCycle(tx: Prisma.TransactionClient, teamIds: Record<string, string>, id: string, status: "LIVE" | "SCHEDULED", nextBallSeq: number) {
+  const match = await tx.match.create({ data: {
+    id, source: "SIMULATED", format: "T20", status,
+    teamAId: teamIds.IND, teamBId: teamIds.AUS, venue: "Krikbuzz Demo Oval (Fictional)",
+    tossWinnerTeamId: teamIds.IND, tossDecision: "BAT", currentInningsNumber: 1,
+    nextBallSeq,
+    resultSummary: "Simulated demo fixture; not an official cricket score.",
+  } });
+  const firstInnings = await tx.innings.create({ data: {
+    matchId: match.id, inningsNumber: 1, battingTeamId: teamIds.IND,
+    bowlingTeamId: teamIds.AUS, status: "NOT_STARTED", oversLimit: 20,
+  } });
+  const secondInnings = await tx.innings.create({ data: {
+    matchId: match.id, inningsNumber: 2, battingTeamId: teamIds.AUS,
+    bowlingTeamId: teamIds.IND, status: "NOT_STARTED", oversLimit: 20,
+  } });
+  return { ...match, innings: [firstInnings, secondInnings] };
+}
+
+async function ensureScheduledCycle(tx: Prisma.TransactionClient, teamIds: Record<string, string>, nextBallSeq: number) {
+  const scheduled = await tx.match.findFirst({
+    where: { id: { startsWith: DEMO_CYCLE_ID_PREFIX }, source: "SIMULATED", format: "T20", status: "SCHEDULED", teamAId: teamIds.IND, teamBId: teamIds.AUS },
+    select: { id: true }, orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+  });
+  if (scheduled) return scheduled.id;
+  const cycle = await createDemoCycle(tx, teamIds, newDemoCycleId(), "SCHEDULED", nextBallSeq);
+  return cycle.id;
 }

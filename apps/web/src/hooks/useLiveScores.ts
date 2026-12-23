@@ -80,7 +80,7 @@ export function useLiveScores() {
       socket.onmessage = (message) => {
         let payload: unknown
         try { payload = JSON.parse(message.data as string) } catch { return }
-        if (!isBallEnvelope(payload) || payload.matchId !== match.id) return
+        if (!isBallEnvelope(payload) || (match.id !== 'demo' && payload.matchId !== match.id)) return
         const previous = sequenceByMatch.current.get(match.id) ?? 0
         const decision = sequenceDecision(previous, payload.seq)
         if (decision === 'duplicate') return
