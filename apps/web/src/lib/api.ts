@@ -1,3 +1,5 @@
+import { buildApiUrl, buildMatchWebSocketUrl, resolveApiBaseUrl } from './api-config'
+
 export type MatchSource = 'OFFICIAL' | 'SIMULATED' | 'HISTORICAL'
 export type MatchFormat = 'T20' | 'ODI' | 'TEST'
 export type MatchStatus = 'SCHEDULED' | 'LIVE' | 'COMPLETED' | 'ABANDONED'
@@ -119,12 +121,12 @@ export class ApiError extends Error {
   }
 }
 
-const apiBaseUrl = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/$/, '')
+const apiBaseUrl = resolveApiBaseUrl(import.meta.env.VITE_API_URL, import.meta.env.DEV)
 
 export async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
   let response: Response
   try {
-    response = await fetch(`${apiBaseUrl}${path}`, {
+    response = await fetch(buildApiUrl(apiBaseUrl, path), {
       ...init,
       headers: {
         Accept: 'application/json',
@@ -169,10 +171,6 @@ export async function getCommentary(matchId: string, limit = 100): Promise<Comme
 }
 
 export function matchWebSocketUrl(matchId: string, since: number): string {
-  const base = apiBaseUrl || window.location.origin
-  const url = new URL('/ws', base)
-  url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
-  url.searchParams.set('matchId', matchId)
-  url.searchParams.set('since', String(since))
-  return url.toString()
+  return buildMatchWebSocketUrl(apiBaseUrl, matchId, since)
 }
+
