@@ -4,6 +4,7 @@ import { calculateMatchResult } from "./result.js";
 import { persistDelivery, type CommittedBallEvent } from "./persistence.js";
 import type { LeaderboardUpdateEvent } from "../predictions/settlement.js";
 import type { DeliveryCommand, PersistedDelivery } from "./types.js";
+import { atSimulatorStage } from "./simulator-diagnostics.js";
 
 export type SimulatorContext = {
   matchId: string;
@@ -106,7 +107,7 @@ function currentBatters(events: readonly PersistedDelivery[], lineup: readonly s
 }
 
 export async function runSimulatorStep(repository: SimulatorRepository, matchId: string, random: RandomSource = Math.random): Promise<SimulatorStepResult> {
-  const match = await repository.loadMatch(matchId);
+  const match = await atSimulatorStage("match-loading", () => repository.loadMatch(matchId));
   if (!match) throw new Error("Match not found");
   if (match.source !== "SIMULATED" || match.format !== "T20") throw new Error("Simulator requires a SIMULATED T20 match");
   if (match.status === "COMPLETED" || match.status === "ABANDONED") return { status: "COMPLETED", result: null };
@@ -127,10 +128,10 @@ export async function runSimulatorStep(repository: SimulatorRepository, matchId:
     const scores = innings.map((entry) => ({ inningsNumber: entry.inningsNumber, battingTeamId: entry.battingTeamId, projection: calculateInnings(entry.balls, { oversLimit: entry.oversLimit ?? 20, targetRuns: entry.targetRuns }) }));
     return { status: "COMPLETED", result: calculateMatchResult(match.teamAId, match.teamBId, scores) };
   }
-  const lineup = await repository.loadLineup(active.battingTeamId);
+  const lineup = await atSimulatorStage("lineup-loading", () => repository.loadLineup(active.battingTeamId));
   const dismissed = calculateInnings(active.balls, { oversLimit: active.oversLimit ?? 20, targetRuns: active.targetRuns }).dismissedPlayerIds;
   const batters = currentBatters(active.balls, lineup, dismissed);
-  const bowlers = await repository.loadLineup(active.bowlingTeamId);
+  const bowlers = await atSimulatorStage("lineup-loading", () => repository.loadLineup(active.bowlingTeamId));
   if (!lineup.includes(batters.striker) || !lineup.includes(batters.nonStriker) || bowlers.length === 0) throw new Error("Match lineups do not contain valid active players");
   const legalBalls = calculateInnings(active.balls, { oversLimit: active.oversLimit ?? 20, targetRuns: active.targetRuns }).legalBalls;
   const overIndex = Math.floor(legalBalls / 6);
@@ -138,7 +139,7 @@ export async function runSimulatorStep(repository: SimulatorRepository, matchId:
   const deliveryIndex = previous?.overIndex === overIndex ? previous.deliveryIndex + 1 : 1;
   const bowlerId = bowlers[(overIndex) % bowlers.length]!;
   const delivery = generateDelivery({ matchId, inningsId: active.id, overIndex, deliveryIndex, batterId: batters.striker, nonStrikerId: batters.nonStriker, bowlerId, availableBatterIds: lineup, dismissedPlayerIds: dismissed }, random);
-  await repository.persist(delivery);
+  await atSimulatorStage("delivery-persistence-transaction", () => repository.persist(delivery));
   return { status: "DELIVERY", delivery };
 }
 

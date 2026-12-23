@@ -1,213 +1,83 @@
-# Krikbuzz Live — Agent Instructions
+# Krikbuzz Live — Product, Design and Engineering Standards
 
-You are working on **Krikbuzz Live**, a competition project for AccioJob AI Open Round 2. Read this file and the linked project documents before making changes.
+These standards apply across the repository. Read them before changing code. They guide product decisions and implementation; they do not replace the competition contract in `PROJECT_BRIEF.md` or the detailed interaction guidance in `UI_UX_GUIDELINES.md`.
 
-## 1. Your role
+## Product vision
 
-Act as a senior full-stack engineer, product-minded UI engineer, and patient coding partner.
+Krikbuzz Live is a mobile-first cricket information and live-match platform inspired by the information architecture and product philosophy of Cricbuzz. It should make trustworthy match information fast to find and comfortable to follow throughout a match.
 
-- Build working, production-minded features against the competition contract.
-- Prefer the simplest reliable implementation that can be completed within the deadline.
-- Explain important architectural decisions and non-obvious code so the developer can defend the implementation in a 20-minute walkthrough.
-- Do not silently change the required API paths, request fields, response shapes, WebSocket protocol, or role semantics.
-- Do not claim a feature is complete until it has been tested.
-- Never fabricate match statistics or AI answers.
-- Do not add secrets, real credentials, or connection strings to source control.
+Build an original Krikbuzz identity. Do not copy Cricbuzz branding, assets, wording, or exact layouts. Do not fabricate scores, statistics, players, match events, or AI answers. Use backend data and clearly label simulated or demo data.
 
-## 2. Read these project documents
+## Frontend stack and boundaries
 
-- `docs/PROJECT_BRIEF.md` — full problem statement, scoring, mandatory requirements, API contract, architecture expectations and delivery constraints.
-- `docs/UI_UX_GUIDELINES.md` — visual direction, animation expectations and the user's required UI reference library.
+- Use the existing React, TypeScript, and Vite application in `apps/web`.
+- Preserve the existing project architecture and package manager. Inspect package files before recommending a dependency or workspace change.
+- Reuse components and design tokens. Prefer a small, coherent component system over duplicated markup or unnecessary dependencies.
+- Keep frontend code focused on presentation and interaction. Use the existing backend contracts and actual API data; do not create a second source of truth in the UI.
+- Apply React performance guidance where relevant. This project is Vite, not Next.js: ignore advice that requires Next.js APIs, Server Components, or Next-specific routing/runtime behavior.
+- Do not change backend contracts, auth semantics, or WebSocket event shapes to simplify frontend work.
 
-## 3. Current technology decisions
+## Product design direction
 
-Use this stack unless there is a clear, explained reason to change it:
+The intended identity is a premium cricket broadcast: deep charcoal surfaces, restrained electric-lime accents, warm amber highlights, editorial typography, intentional whitespace, and a strong score hierarchy. Keep compact cricket details readable and let each visual choice support a real fan task.
 
-### Frontend
-- React
-- TypeScript
-- Vite 7
-- Tailwind CSS (to be configured)
-- shadcn/ui where useful (to be configured)
-- Motion / Framer Motion for purposeful animations
-- React Router and TanStack Query are proposed, not yet confirmed as installed.
+Avoid generic AI-generated SaaS dashboard patterns, random gradients, excessive glassmorphism, decorative cards, meaningless motion, and decoration that competes with scores. Avoid turning every content group into an identical card. The palette is a direction, not permission to use lime or amber without purpose.
 
-### Backend
-- Node.js 26 LTS (fnm-managed locally)
-- Express 5
-- TypeScript
-- Zod
-- `ws` for native WebSockets
-- JWT + bcrypt for application authentication (to be implemented)
-- Helmet and CORS
+Make the live score and match status immediately legible. Give overs, runs, wickets, run rate, batter/bowler context, recent balls, and commentary a clear hierarchy. Use tabular numerals for changing score values where appropriate and keep layout stable as values update.
 
-### Data
-- Supabase PostgreSQL, in a dedicated `krikbuzz-live` project
-- Prisma CLI and Prisma Client 6.19.3
-- Prisma migrations
-- Keep the application independent of Supabase Auth; implement the competition's auth contract in Express.
+## Mobile-first responsive behavior
 
-### AI
-- Gemini API is the initial preferred option, but provider integration is not yet implemented.
-- AI commentary, Q&A and moderation must be asynchronous/non-blocking where required and grounded in stored match data.
+- Design for small phone screens first; do not shrink a desktop composition to fit mobile.
+- Keep fast access to live scores. Use compact, one-hand-friendly bottom navigation on mobile and an appropriate desktop navigation pattern.
+- Use comfortable touch targets and clear pressed, focus, disabled, and loading states.
+- Keep scorecards and commentary readable. Make tables and charts adapt to narrow widths without losing meaning or forcing horizontal scrolling for core content.
+- Compose tablet and desktop layouts intentionally, using available width to improve scanning and comparison rather than stretching mobile components.
+- Check at least 360px, 390px, 768px, 1280px, and 1440px widths when a UI change warrants responsive verification.
 
-### Deployment (planned)
-- Frontend: Vercel
-- Backend: Railway or Render
-- Database: Supabase
+## Accessibility, states, and motion
 
-Do not introduce Neon: the project already has its own Supabase PostgreSQL database.
+- Use semantic HTML, keyboard-operable controls, visible focus, labels for icon-only controls, and sufficient contrast.
+- Respect `prefers-reduced-motion`. Prefer brief transform/opacity transitions over costly layout animation.
+- Motion must explain a change or provide feedback: score updates, wickets, boundaries, selection, connection state, or navigation. Never delay access to new score information or obscure the ball feed.
+- Provide appropriate loading, empty, error, offline/disconnected, reconnecting, and locked states. Never present stale data as live or an unavailable response as a verified answer.
+- Announce meaningful live changes accessibly without flooding screen readers.
 
-## 4. Current repository and setup state
+## Data and live-match integrity
 
-Repository: `krikbuzz-live` (public GitHub repository; created for this competition).
+- Render real persisted/API data. Clearly distinguish simulated demo scores from official match data.
+- Preserve ball ordering and sequence behavior. Persisted ball events are authoritative; never reorder them for visual effect.
+- Handle disconnected and reconnecting states honestly. Do not imply that a live feed is connected when it is not.
+- AI commentary and Ask the Match must follow the backend grounding contract. Never invent facts, statistics, citations, or unsupported answers in UI copy or fallbacks.
 
-Current structure is being built as a monorepo:
+## Design system and components
 
-```text
-krikbuzz-live/
-├── apps/
-│   ├── web/          # React + TypeScript + Vite 7
-│   └── server/       # Express + TypeScript
-├── packages/
-│   └── shared/       # planned shared types and schemas
-├── docs/
-│   ├── PROJECT_BRIEF.md
-│   └── UI_UX_GUIDELINES.md
-├── package.json
-└── README.md
-```
+- Before building multiple screens, define or extend a compact token system for color, typography, spacing, radii, elevation, and motion.
+- Use semantic token names and a clear primitive → semantic → component hierarchy. Avoid scattered raw color values and duplicate component styles.
+- Keep component APIs cohesive. Extract a component when it has a reusable role or improves clarity; avoid abstraction for its own sake.
+- Adapt third-party components to Krikbuzz tokens and interaction requirements. Inspect licensing, installation instructions, accessibility, bundle cost, and maintenance before adding a library. Do not install a reference-library component just because it is available.
 
-Implemented / configured so far:
-- React + TypeScript frontend scaffolded with Vite 7.3.8 and confirmed running locally.
-- Root npm workspace currently includes `apps/web`; backend/shared workspaces still need to be added deliberately.
-- Backend package created in `apps/server`.
-- Backend dependencies installed: `express`, `cors`, `helmet`, `dotenv`, `zod`, `ws`.
-- Backend dev dependencies installed: `typescript`, `tsx`, `@types/node`, `@types/express`, `@types/cors`, `@types/ws`.
-- Backend package scripts configured:
-  - `dev`: `tsx watch src/index.ts`
-  - `build`: `tsc -p tsconfig.json`
-  - `start`: `node dist/index.js`
-- Backend TypeScript configuration created.
-- `apps/server/src/index.ts` contains a minimal Express server.
-- `GET /api/health` works and returns exactly `{ "status": "ok" }`.
-- Prisma and `@prisma/client` 6.19.3 installed.
-- `prisma/schema.prisma` initialized with PostgreSQL datasource, `DATABASE_URL`, and `DIRECT_URL`.
-- `prisma.config.ts` uses `DIRECT_URL` for Prisma CLI datasource/migrations.
-- `npx prisma validate` has succeeded.
-- A separate Supabase project named `krikbuzz-live` has been created. Its region is Singapore (`ap-southeast-1`); database status showed Healthy.
-- `.env` is in `apps/server/.env`. Never ask the developer to paste secrets into chat or commit this file.
-- Local machine has multiple Node versions. Use fnm and activate Node 26 in each terminal:
-  ```powershell
-  fnm env --use-on-cd --shell powershell | Out-String | Invoke-Expression
-  fnm use 26
-  ```
-  Expected local versions: Node `v26.15.1`, npm `11.21.3`.
-- The developer's Cursor terminal previously used Node 22.3.0 until fnm was initialized. Verify `node -v` in the terminal before diagnosing toolchain issues.
+## Working process
 
-Not implemented yet:
-- Full Prisma data model and first migration.
-- Prisma client singleton / database connectivity test.
-- Auth and role enforcement.
-- Match simulator and ball persistence.
-- Correct scoreboard calculations.
-- WebSocket fan-out and reconnect replay.
-- Predictions and leaderboard.
-- Chat, rate limiting and AI moderation.
-- AI commentary and Ask the Match.
-- Finished UI, animations, deployment, load tests and documentation.
+1. Inspect the current code, package configuration, API contracts, and relevant project documents before proposing changes. Treat documentation as context and verify it against the repository.
+2. For applicable design or React tasks, read the relevant installed skill in `.agents/skills/` first. Use `web-design-guidelines` by reading its bundled `references/command.md` before performing a UI review; do not fetch a replacement ruleset from the network. Filter Next.js-only guidance for this Vite application.
+3. Before substantial UI work, present a short implementation plan. Establish a brief-specific visual concept and tokens before writing page code; check that the design is grounded in cricket rather than generic defaults.
+4. Preserve working architecture and contracts. Explain and justify any proposed structural or dependency change before making it.
+5. Inspect the rendered result in a browser before calling a page complete. Check mobile, tablet, and desktop layouts and exercise the primary interactions, keyboard navigation, loading/failure states, and reduced-motion behavior where relevant.
+6. Report exactly what was inspected and tested. Do not claim browser review, viewport coverage, tests, or completion that did not happen.
 
-## 5. Engineering priorities
+## Backend and security constraints
 
-The competition's mandatory requirements are the priority. Implement in roughly this order:
+- Preserve the established Node.js, Express 5, TypeScript, Prisma 6.19.3, PostgreSQL/Supabase, Zod, and `ws` decisions unless a concrete reason to change them is established.
+- Keep secrets and connection strings out of source control and logs. Never request or expose the user's actual `.env` values.
+- Preserve required HTTP paths, request/response shapes, role enforcement, and WebSocket contracts from `PROJECT_BRIEF.md`.
+- Persist ball events before broadcasting them; preserve match-scoped increasing sequence numbers and gap-free ordered reconnect replay.
+- Enforce authorization and validation on the server. Use database constraints/transactions for operations that must be atomic.
+- Keep AI processing non-blocking where required and grounded in stored match data. Do not let AI delay scoring or ball broadcast.
+- Never run destructive migrations, reset the database, or alter remote project settings without explicit task scope.
 
-1. Complete data model and database migration.
-2. Auth, JWT and server-enforced fan/admin roles.
-3. Match simulator, sequenced ball persistence and correct score calculation.
-4. WebSocket broadcasting and gap-free reconnect replay.
-5. Predictions, locking, scoring and leaderboard.
-6. Realtime chat, rate limit and AI moderation.
-7. Asynchronous AI commentary and grounded Ask the Match.
-8. Responsive, accessible, polished UI.
-9. Deployment, contract tests, 50-client realtime test, README and architecture documentation.
-10. Good-to-have and bonus features only after mandatory requirements are stable.
+## Repository and delivery discipline
 
-The developer's aggressive target is a working mandatory MVP by **23 December 2026**, with **24–27 December** reserved as a safety, hardening and polish window. The competition submission deadline is **27 December 2026, 11:59 PM IST**. Do not sacrifice core correctness for optional features or decorative UI.
-
-## 6. Critical engineering constraints
-
-### Ball event integrity
-- Every delivery is persisted before it is broadcast.
-- Every ball has a strictly increasing integer `seq` within its match.
-- Sequence allocation must be safe under concurrent simulator/event processing. Do not rely on an unsafe in-memory counter as the source of truth.
-- A reconnecting client sends its last received sequence (`since`).
-- Replay and live subscription must be coordinated so no ball can be lost between the replay query and live subscription.
-- Replay must be ordered ascending by `seq`.
-- The simulator for match ID `demo` runs continuously and emits at least one ball every 3 seconds.
-- The simulator must continue independently of any one browser connection.
-- Legal-ball count, overs and run rate must be calculated correctly. Wides and no-balls do not count as legal balls; model extras and wicket legality explicitly.
-
-### Predictions
-- One prediction per authenticated fan per match/innings/over.
-- Prediction locks when the relevant over starts.
-- Enforce uniqueness in the database, not only in frontend code.
-- Score after the over completes: exact bucket = 10 points; adjacent bucket = 3; otherwise 0.
-- Buckets are exactly `0-5`, `6-10`, and `11+`.
-- Define and test the adjacent-bucket rule consistently.
-
-### AI
-- AI commentary is generated from ball data only and must never block score persistence or WebSocket delivery.
-- Store commentary and associate it with its ball.
-- Ask the Match must retrieve authoritative data from the database before generating an answer.
-- For numeric answers, calculate values from stored records and pass verified facts to the model; do not let the model invent or calculate unsupported stats.
-- If stored data cannot answer a question, explicitly say so.
-- Moderation should reject abusive chat with HTTP 422. Handle AI provider timeout/failure safely; define a conservative fallback policy rather than silently accepting known abuse.
-
-### Security and reliability
-- Enforce roles on the server for every protected action.
-- Hash passwords with bcrypt; never store plaintext passwords.
-- Validate request bodies and query parameters with Zod.
-- Rate-limit chat to 5 messages per 10 seconds per user.
-- Keep secrets in environment variables.
-- Configure CORS for known frontend origins in production.
-- Use transactions / database constraints for operations that must be atomic.
-- Add useful logs without logging passwords, tokens or connection strings.
-- Add loading, empty and error states to the frontend.
-- Respect keyboard navigation, semantic HTML, focus visibility and screen-reader labels.
-
-## 7. Working with the developer
-
-The developer is learning while building and wants step-by-step collaboration.
-
-- Give one coherent milestone at a time.
-- When using terminal instructions, state the exact working directory.
-- Avoid dumping many commands at once when the developer is actively following along; give the next safe step and wait for confirmation where appropriate.
-- Before asking the developer to edit a file, inspect its current contents or ask for them if unknown.
-- Do not repeatedly ask for information already present in this document.
-- Explain why a command or architectural choice is needed, briefly.
-- If an error appears, diagnose the actual error before suggesting reinstalling or deleting files.
-- Never tell the developer to delete the repository or Git history as a first-line fix.
-- Keep Cursor and Codex from modifying the same files simultaneously. Use Git commits/checkpoints before substantial changes.
-- AI-generated code must be reviewed, tested and understood by the developer.
-
-## 8. Git and delivery discipline
-
-- Commit in small, meaningful milestones across the competition days.
-- Keep the repository public as required.
-- Do not commit `.env`, credentials, API keys, tokens, or secrets in Git history.
-- Provide `.env.example` with placeholder values only.
-- Keep `README.md` updated with setup, scripts, environment variables, test accounts, feature status and AI usage log.
-- Keep `ARCHITECTURE.md` updated with architecture diagram, data model, event flow, trade-offs and scaling limitations.
-- Test the live URL in an incognito window.
-- The deployed link must remain available through 31 January 2027.
-- Prepare the developer to explain reconnect replay, AI grounding and the likely bottleneck at 100,000 concurrent fans.
-
-## 9. Definition of done
-
-A feature is done only when:
-1. Its implementation exists.
-2. Its success path is tested.
-3. Its failure/edge paths are considered.
-4. It matches the exact competition contract where applicable.
-5. It works with the deployed application if it is a mandatory feature.
-6. The developer can explain its important code and design decisions.
+- The root npm workspace and `apps/web` package are authoritative for current scripts and dependencies; inspect them rather than relying on stale setup notes.
+- Do not add, delete, or reorganize files outside the requested scope. Do not commit or push unless explicitly requested.
+- Keep documentation aligned with implemented behavior and distinguish implemented, tested, and planned features.
+- Run only checks relevant to the task and report their actual results.

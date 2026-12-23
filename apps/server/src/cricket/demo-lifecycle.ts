@@ -4,6 +4,7 @@ import { DEMO_MATCH_ID, ensureDemoMatch } from "./demo-seed.js";
 import { simulateNextDelivery } from "./simulator.js";
 import type { CommittedBallEvent } from "./persistence.js";
 import type { LeaderboardUpdateEvent } from "../predictions/settlement.js";
+import { atSimulatorStage, simulatorErrorDetails } from "./simulator-diagnostics.js";
 
 export type LifecycleResult = { status: "DELIVERY" } | { status: "COMPLETED" };
 export type TimerPort = { set(callback: () => void, delayMs: number): unknown; clear(handle: unknown): void };
@@ -78,7 +79,7 @@ export class DemoSimulatorLifecycle {
     if (!this.running) return;
     try {
       // Renew the database lease before each event. The same atomic claim also detects lost ownership.
-      if (!await this.deps.claim(matchId, this.deps.ownerId)) {
+      if (!await atSimulatorStage("lease-renewal", () => this.deps.claim(matchId, this.deps.ownerId))) {
         await this.finish("ownership-lost", matchId);
         return;
       }
@@ -90,7 +91,7 @@ export class DemoSimulatorLifecycle {
       }
       this.schedule(matchId);
     } catch (error) {
-      this.deps.log("demo-simulator-tick-failed", { matchId, error: safeError(error) });
+      this.deps.log("demo-simulator-tick-failed", { matchId, error: simulatorErrorDetails(error) });
       await this.finish("error", matchId);
     }
   }
@@ -113,7 +114,7 @@ export class DemoSimulatorLifecycle {
 }
 
 function safeError(error: unknown) {
-  return error instanceof Error ? error.name : "UnknownError";
+  return simulatorErrorDetails(error);
 }
 
 export function createDemoLifecycle(db: PrismaClient, delayMs: number, publish?: (event: CommittedBallEvent | LeaderboardUpdateEvent) => void, log = (event: string, details?: Record<string, unknown>) => console.info(event, details ?? {})) {
