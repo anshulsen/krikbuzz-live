@@ -72,6 +72,10 @@ Each `innings` entry includes its persisted `id` and `inningsNumber`, allowing c
 
 Returns `{ "balls": [] }`, ordered by increasing sequence and including only persisted deliveries with `seq > since`.
 
+### `POST /api/matches/:id/simulate`
+
+ADMIN bearer authentication required. Requests one immediate delivery through the active demo simulator lifecycle, lease owner, existing scoring, persistence and broadcast path. Returns `202 { "status": "accepted", "matchId": "..." }`; returns 409 when the requested match is not a simulated T20 or this server is not the active lease owner. The normal simulator remains scheduled independently.
+
 ## Series, teams and players
 
 Directory endpoints use `page` (default `1`) and `pageSize` (default `20`, maximum `50`). Directory responses contain `items`, `total`, `page`, `pageSize`, and `totalPages`. Search is case-insensitive and bounded to 100 characters. Invalid IDs or query values return 400 with `{ "error": { "code", "message" } }`; missing detail records return 404.

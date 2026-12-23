@@ -21,3 +21,7 @@ export function resolveCurrentDeliveries(events: BallRecord[]) {
 export function nextBallHasGap(lastSequence: number, incomingSequence: number) {
   return incomingSequence > lastSequence + 1
 }
+
+export function commentarySourceLabel(source: string) {
+  return source === 'GEMINI' ? 'AI commentary' : 'Local score note'
+}

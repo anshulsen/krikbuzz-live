@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
 import { describe, it } from "node:test";
 import express from "express";
+import { SignJWT } from "jose";
 import { DEMO_MATCH_ALIAS, canonicalMatchId, PrismaMatchData, type MatchEventSource } from "../src/realtime/match-data.js";
 import { createMatchesRouter } from "../src/routes/matches.js";
 
@@ -17,7 +18,34 @@ async function testServer(data: MatchEventSource & { list: () => Promise<unknown
   };
 }
 
+const authSecret = "competition-test-secret-with-more-than-32-characters";
+async function authToken(role: "FAN" | "ADMIN") {
+  return new SignJWT({ role }).setProtectedHeader({ alg: "HS256" }).setSubject(`${role.toLowerCase()}-user`).setIssuer("krikbuzz-live").setAudience("krikbuzz-live-api").setIssuedAt().setExpirationTime("1h").sign(new TextEncoder().encode(authSecret));
+}
+
 describe("match collection API", () => {
+  it("keeps manual simulation ADMIN-only and advances only through the active lifecycle", async () => {
+    let simulatedId = "";
+    const server = await (async () => {
+      const app = express();
+      app.use("/api/matches", createMatchesRouter({
+        matchExists: async () => true, highWater: async () => 0, readPage: async () => [], readAllAfter: async () => [], list: async () => [],
+        snapshot: async (id: string) => ({ match: { id, source: "SIMULATED", format: "T20" }, innings: [], result: null }),
+        resolveMatchId: async () => "krikbuzz-demo-c-active",
+      } as never, { jwtSecret: authSecret, simulateOnce: async (id) => { simulatedId = id; return true; } }));
+      const instance = createServer(app); await new Promise<void>((resolve) => instance.listen(0, "127.0.0.1", resolve));
+      const address = instance.address() as { port: number };
+      return { request: (token?: string) => fetch(`http://127.0.0.1:${address.port}/api/matches/demo/simulate`, { method: "POST", headers: token ? { authorization: `Bearer ${token}` } : {} }), close: () => new Promise<void>((resolve) => instance.close(() => resolve())) };
+    })();
+    try {
+      assert.equal((await server.request()).status, 401);
+      assert.equal((await server.request(await authToken("FAN"))).status, 403);
+      const response = await server.request(await authToken("ADMIN"));
+      assert.equal(response.status, 202);
+      assert.equal(simulatedId, "krikbuzz-demo-c-active");
+    } finally { await server.close(); }
+  });
+
   it("returns persisted match summaries with source, innings scores, and result context", async () => {
     const listed = [{
       id: "fixture-live",

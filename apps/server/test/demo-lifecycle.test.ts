@@ -137,6 +137,17 @@ describe("demo match setup and lifecycle", () => {
     assert.equal(setup.manager.isRunning, true);
     await setup.manager.stop();
   });
+  it("allows one admin-triggered tick only for the owned active cycle", async () => {
+    const seen: string[] = [];
+    const setup = lifecycle({ step: async (matchId) => { seen.push(matchId); return { status: "DELIVERY" }; } });
+    assert.equal(await setup.manager.start("cycle-current", DEMO_MATCH_ID), true);
+    assert.equal(await setup.manager.simulateOnce("other-cycle"), false);
+    assert.equal(await setup.manager.simulateOnce("cycle-current"), true);
+    assert.deepEqual(seen, ["cycle-current"]);
+    assert.equal(setup.manager.isRunning, true);
+    assert.equal(setup.clock.scheduled, true);
+    await setup.manager.stop();
+  });
   it("retries a temporary tick error without releasing ownership", async () => {
     let attempts = 0;
     const setup = lifecycle({ step: async () => { attempts += 1; if (attempts === 1) throw new Error("temporary database outage"); return { status: "DELIVERY" }; } });

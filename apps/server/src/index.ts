@@ -42,7 +42,11 @@ const authRepository: AuthRepository = {
 app.use("/api/auth", createAuthRouter(authRepository, env.JWT_SECRET));
 const matchData = new PrismaMatchData(prisma);
 const matchHub = new MatchHub(matchData);
-app.use("/api/matches", createMatchesRouter(matchData));
+const demoLifecycle = createDemoLifecycle(prisma, env.DEMO_DELIVERY_DELAY_MS, (event) => {
+  matchHub.publish(event);
+  commentaryWorker.enqueue();
+});
+app.use("/api/matches", createMatchesRouter(matchData, { jwtSecret: env.JWT_SECRET, simulateOnce: (matchId) => demoLifecycle.simulateOnce(matchId) }));
 app.use("/api", createDiscoveryRouter(new PrismaDiscoveryRepository(prisma)));
 app.use("/api", createPredictionsRouter(new PrismaPredictionRepository(prisma), env.JWT_SECRET));
 const chatRepository = new PrismaChatRepository(prisma, (event) => matchHub.publish(event));
@@ -104,10 +108,6 @@ let shuttingDown = false;
 server.listen(env.PORT, () => {
   console.log(`Krikbuzz API listening on port ${env.PORT}`);
   commentaryWorker.start();
-  const demoLifecycle = createDemoLifecycle(prisma, env.DEMO_DELIVERY_DELAY_MS, (event) => {
-    matchHub.publish(event);
-    commentaryWorker.enqueue();
-  });
   const initializeDemo = () => {
     void initializeDemoInfrastructure(prisma, demoLifecycle).then(({ match, created, started }) => {
       console.info("Demo match infrastructure ready", { matchId: match.id, created, simulatorStarted: started });

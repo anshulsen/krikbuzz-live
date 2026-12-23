@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { groupMatches, sequenceDecision } from '../src/lib/live-scores.ts'
+import { groupMatches, isAwaitingSimulatedCycle, mergeMatchRefresh, sequenceDecision } from '../src/lib/live-scores.ts'
 import { countryMetadataForTeam, getCountryMetadata } from '../src/lib/country-metadata.ts'
 
 function match(id, status, scheduledStartAt = null) {
@@ -24,6 +24,20 @@ test('sequence handling ignores duplicate delivery and detects replay gaps', () 
   assert.equal(sequenceDecision(14, 14), 'duplicate')
   assert.equal(sequenceDecision(14, 15), 'next')
   assert.equal(sequenceDecision(14, 17), 'gap')
+})
+
+test('waits for the next persisted simulated cycle after the prior cycle completes', () => {
+  assert.equal(isAwaitingSimulatedCycle([{ ...match('demo-cycle-1', 'COMPLETED'), source: 'SIMULATED' }]), true)
+  assert.equal(isAwaitingSimulatedCycle([{ ...match('official', 'COMPLETED'), source: 'OFFICIAL' }]), false)
+  assert.equal(isAwaitingSimulatedCycle([{ ...match('demo-cycle-2', 'LIVE'), source: 'SIMULATED' }]), false)
+})
+
+test('keeps a newer realtime score snapshot when a stale match list arrives afterward', () => {
+  const old = { ...match('m1', 'LIVE', null), source: 'SIMULATED', latestBallSeq: 12, innings: [{ inningsNumber: 1, score: { totalRuns: 50 } }] }
+  const stale = { ...old, latestBallSeq: 10, innings: [{ inningsNumber: 1, score: { totalRuns: 48 } }] }
+  const merged = mergeMatchRefresh([old], [stale])[0]
+  assert.equal(merged.latestBallSeq, 12)
+  assert.equal(merged.innings[0].score.totalRuns, 50)
 })
 
 test('maps catalogue country codes and national teams without flagging franchises', () => {

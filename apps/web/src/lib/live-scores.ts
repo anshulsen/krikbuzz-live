@@ -24,6 +24,30 @@ export function sequenceDecision(lastSequence: number, incomingSequence: number)
   return incomingSequence === lastSequence + 1 ? 'next' : 'gap'
 }
 
+export function isAwaitingSimulatedCycle(matches: MatchListItem[]) {
+  const simulated = matches.filter((match) => match.source === 'SIMULATED')
+  return simulated.some((match) => match.status === 'COMPLETED') && !simulated.some((match) => match.status === 'LIVE')
+}
+
+export function mergeMatchRefresh(current: MatchListItem[], incoming: MatchListItem[]) {
+  const currentById = new Map(current.map((match) => [match.id, match]))
+  return incoming.map((match) => {
+    const previous = currentById.get(match.id)
+    if (!previous || previous.latestBallSeq <= match.latestBallSeq) return match
+    return {
+      ...match,
+      status: previous.status,
+      currentInningsNumber: previous.currentInningsNumber,
+      innings: previous.innings,
+      resultType: previous.resultType,
+      winnerTeam: previous.winnerTeam,
+      resultSummary: previous.resultSummary,
+      result: previous.result,
+      latestBallSeq: previous.latestBallSeq,
+    }
+  })
+}
+
 export function matchForLiveSequence(matches: MatchListItem[], matchId: string, sequence: number) {
   return matches.map((match) => match.id === matchId
     ? { ...match, latestBallSeq: Math.max(match.latestBallSeq, sequence) }

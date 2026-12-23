@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { mergeBallHistory, nextBallHasGap, resolveCurrentDeliveries } from '../src/lib/match-centre.ts'
+import { commentarySourceLabel, mergeBallHistory, nextBallHasGap, resolveCurrentDeliveries } from '../src/lib/match-centre.ts'
 
 const ball = (seq, extra = {}) => ({ id: `ball-${seq}`, matchId: 'match-a', inningsId: 'innings-a', seq, totalRuns: 0, batterRuns: 0, extraType: null, wicketType: null, legalDelivery: true, ...extra })
 
@@ -20,5 +20,10 @@ describe('match centre persisted ball ordering', () => {
     const events = [ball(1), ball(2, { correctionOfId: 'ball-1', totalRuns: 4 }), ball(3, { isVoided: true, correctionOfId: 'ball-2' })]
     assert.deepEqual(resolveCurrentDeliveries(events).map((item) => item.seq), [])
     assert.deepEqual(resolveCurrentDeliveries([ball(1), ball(2, { correctionOfId: 'ball-1', totalRuns: 4 })]).map((item) => item.totalRuns), [4])
+  })
+
+  it('labels provider commentary separately from grounded local fallback notes', () => {
+    assert.equal(commentarySourceLabel('GEMINI'), 'AI commentary')
+    assert.equal(commentarySourceLabel('LOCAL_FALLBACK'), 'Local score note')
   })
 })

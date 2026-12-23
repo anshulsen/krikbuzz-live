@@ -29,6 +29,7 @@ export class DemoSimulatorLifecycle {
   private ownsLease = false;
   private retryTimerHandle: unknown;
   private activeLeaseId = DEMO_MATCH_ID;
+  private activeMatchId = DEMO_MATCH_ID;
   private readonly deliveryDelayMs: number;
   constructor(private readonly deps: DemoLifecycleDeps) {
     this.deliveryDelayMs = Math.max(1, Math.min(deps.delayMs, 3_000));
@@ -67,6 +68,7 @@ export class DemoSimulatorLifecycle {
     }
     this.ownsLease = true;
     this.activeLeaseId = leaseId;
+    this.activeMatchId = matchId;
     this.running = true;
     this.deps.log("demo-simulator-started", { matchId });
     this.schedule(matchId);
@@ -84,6 +86,19 @@ export class DemoSimulatorLifecycle {
     await this.pending;
     await this.release(this.activeLeaseId, reason);
     if (wasRunning) this.deps.log("demo-simulator-stopped", { matchId, reason });
+  }
+
+  /** Requests one immediate tick through the active lease owner and existing scoring path. */
+  async simulateOnce(matchId: string): Promise<boolean> {
+    if (!this.running || matchId !== this.activeMatchId) return false;
+    if (this.pending) await this.pending;
+    if (!this.running || matchId !== this.activeMatchId) return false;
+    if (this.timerHandle !== undefined) this.deps.timer.clear(this.timerHandle);
+    this.timerHandle = undefined;
+    const task = this.runTick(matchId, Date.now());
+    this.pending = task;
+    await task.finally(() => { if (this.pending === task) this.pending = null; });
+    return true;
   }
 
   private schedule(matchId: string, delayMs = this.deliveryDelayMs) {
@@ -110,6 +125,7 @@ export class DemoSimulatorLifecycle {
         }
         try {
           const nextMatchId = await this.deps.nextCycle(matchId);
+          this.activeMatchId = nextMatchId;
           this.deps.log("demo-simulator-cycle-started", { previousMatchId: matchId, matchId: nextMatchId });
           if (this.running) this.schedule(nextMatchId, this.nextDelay(tickStartedAt));
         } catch (error) {

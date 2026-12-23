@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError, getBallsAfter, getMatchSnapshot, getMatches, matchWebSocketUrl, type BallRecord, type MatchListItem } from '../lib/api'
-import { sequenceDecision } from '../lib/live-scores'
+import { isAwaitingSimulatedCycle, mergeMatchRefresh, sequenceDecision } from '../lib/live-scores'
 
 type BallEnvelope = { type: 'ball'; matchId: string; seq: number; ball: BallRecord }
 type LiveStatus = 'connecting' | 'connected' | 'offline' | 'disconnected'
@@ -27,8 +27,11 @@ export function useLiveScores() {
     setError(null)
     try {
       const next = await getMatches()
-      setMatches(next)
-      for (const match of next) sequenceByMatch.current.set(match.id, match.latestBallSeq)
+      setMatches((current) => {
+        const merged = mergeMatchRefresh(current, next)
+        for (const match of merged) sequenceByMatch.current.set(match.id, Math.max(sequenceByMatch.current.get(match.id) ?? 0, match.latestBallSeq))
+        return merged
+      })
     } catch (cause) {
       setError(cause instanceof ApiError && cause.status === 0
         ? 'The match service is offline. Check your connection and try again.'
@@ -39,6 +42,12 @@ export function useLiveScores() {
   }, [])
 
   useEffect(() => { void refresh() }, [refresh])
+
+  useEffect(() => {
+    if (!isAwaitingSimulatedCycle(matches)) return
+    const timer = window.setTimeout(() => { void refresh() }, 2_000)
+    return () => window.clearTimeout(timer)
+  }, [matches, refresh])
 
   const liveMatchKey = matches.filter((match) => match.status === 'LIVE').map((match) => match.id).join('|')
 
