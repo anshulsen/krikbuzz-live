@@ -1,0 +1,22 @@
+name: Backend deployment preflight
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backend-production-deployment
+  cancel-in-progress: false
+
+jobs:
+  deployment-preflight:
+    name: Verify deployment setup is ready
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: Report that deployment is intentionally not configured
+        run: |
+          echo "::warning::No backend deployment was performed. Verify the EC2 host, SSH trust, deployment path, PM2 process, build environment, and rollback procedure before adding deployment commands."
