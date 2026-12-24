@@ -55,8 +55,21 @@ function isDemoMatch(id: string) {
   return id === DEMO_MATCH_ID || id.startsWith(DEMO_CYCLE_ID_PREFIX);
 }
 
-export function nextDemoCycleOpportunity(match: Pick<PredictionStateMatch, "id" | "status" | "source" | "format">, hasCompletedPredecessor: boolean, predecessorStillLive: boolean): PredictionOpportunity | null {
-  if (!isDemoMatch(match.id) || match.source !== "SIMULATED" || match.format !== "T20" || match.status !== "SCHEDULED" || !hasCompletedPredecessor || predecessorStillLive) return null;
+function finalSecondInningsOverStarted(match: PredictionStateMatch) {
+  if (match.status !== "LIVE" || match.source !== "SIMULATED" || match.format !== "T20" || match.currentInningsNumber !== 2) return false;
+  const innings = match.innings.find((entry) => entry.inningsNumber === 2);
+  if (!innings || innings.oversLimit === null || innings.oversLimit < 1) return false;
+  const state = calculateInnings(innings.balls, {
+    oversLimit: innings.oversLimit, targetRuns: innings.targetRuns, freeHitAfterNoBall: true,
+  });
+  if (state.status === "COMPLETED" || state.completedOvers !== innings.oversLimit - 1) return false;
+  return effectiveDeliveryEvents(innings.balls).some((ball) => ball.overIndex === innings.oversLimit! - 1);
+}
+
+export function nextDemoCycleOpportunity(match: Pick<PredictionStateMatch, "id" | "status" | "source" | "format">, predecessor: PredictionStateMatch | null): PredictionOpportunity | null {
+  if (!isDemoMatch(match.id) || match.source !== "SIMULATED" || match.format !== "T20" || match.status !== "SCHEDULED") return null;
+  if (!predecessor || !isDemoMatch(predecessor.id) || predecessor.source !== "SIMULATED" || predecessor.format !== "T20") return null;
+  if (predecessor.status !== "COMPLETED" && !finalSecondInningsOverStarted(predecessor)) return null;
   return { inningsNumber: 1, overIndex: 0 };
 }
 
@@ -116,21 +129,25 @@ export class PrismaPredictionRepository implements PredictionRepository {
             },
             select: { id: true },
           });
-          let predecessorStillLive = false;
+          let predecessor: PredictionStateMatch | null = null;
           if (liveCycle) {
-            const lockedCycle = await tx.$queryRaw<Array<{ status: string }>>`SELECT "status"::text AS "status" FROM "Match" WHERE "id" = ${liveCycle.id} FOR UPDATE`;
-            predecessorStillLive = lockedCycle[0]?.status === "LIVE";
+            await tx.$queryRaw<Array<{ status: string }>>`SELECT "status"::text AS "status" FROM "Match" WHERE "id" = ${liveCycle.id} FOR UPDATE`;
+            predecessor = await tx.match.findUnique({
+              where: { id: liveCycle.id },
+              include: { innings: { include: { balls: { orderBy: { seq: "asc" } } }, orderBy: { inningsNumber: "asc" } } },
+            }) as unknown as PredictionStateMatch | null;
+          } else {
+            predecessor = await tx.match.findFirst({
+              where: {
+                id: { not: match.id },
+                OR: [{ id: DEMO_MATCH_ID }, { id: { startsWith: DEMO_CYCLE_ID_PREFIX } }],
+                source: "SIMULATED", format: "T20", status: "COMPLETED", createdAt: { lt: match.createdAt },
+              },
+              orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+              include: { innings: { include: { balls: { orderBy: { seq: "asc" } } }, orderBy: { inningsNumber: "asc" } } },
+            }) as unknown as PredictionStateMatch | null;
           }
-          const predecessor = predecessorStillLive ? null : await tx.match.findFirst({
-            where: {
-              id: { not: match.id },
-              OR: [{ id: DEMO_MATCH_ID }, { id: { startsWith: DEMO_CYCLE_ID_PREFIX } }],
-              source: "SIMULATED", format: "T20", status: "COMPLETED", createdAt: { lt: match.createdAt },
-            },
-            orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-            select: { id: true },
-          });
-          opportunity = nextDemoCycleOpportunity(match, Boolean(predecessor), predecessorStillLive);
+          opportunity = nextDemoCycleOpportunity(match, predecessor);
         }
         if (!opportunity || opportunity.inningsNumber !== input.inningsNumber || opportunity.overIndex !== input.overIndex) {
           throw new PredictionRequestError("OPPORTUNITY_CLOSED");

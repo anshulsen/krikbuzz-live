@@ -21,7 +21,7 @@ export function createAiRouter(ask: AskMatchService, commentary: Pick<PrismaComm
       if (!answer) return response.status(404).json({ error: { code: "MATCH_NOT_FOUND", message: "Match not found" } });
       return response.status(200).json(answer);
     } catch (error) {
-      if (error instanceof UnsupportedMatchQuestion) return response.status(422).json({ error: { code: "UNSUPPORTED_QUESTION", message: "The stored match data cannot answer that question" } });
+      if (error instanceof UnsupportedMatchQuestion) return response.status(200).json({ answer: "I can't answer that from the match data." });
       if (error instanceof InvalidMatchAnswer) return response.status(503).json({ error: { code: "AI_RESPONSE_INVALID", message: "Could not verify an answer from match data" } });
       if (error instanceof GeminiServiceError) return response.status(503).json({ error: { code: "AI_UNAVAILABLE", message: "Ask the Match is temporarily unavailable" } });
       console.error("Ask the Match failed", { name: error instanceof Error ? error.name : "UnknownError" });

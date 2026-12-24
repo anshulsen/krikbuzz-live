@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { CountryFlag } from '../components/CountryFlag'
 import { EmptyState, ErrorState, LoadingState, OfflineState } from '../components/feedback/ResourceState'
-import { ApiError, getBallsAfter, getCommentary, getMatchSnapshot, matchWebSocketUrl, type BallRecord, type CommentaryRecord, type MatchSnapshot, type TeamSummary } from '../lib/api'
+import { ApiError, getBallsAfter, getCommentary, getMatchSnapshot, getMatches, matchWebSocketUrl, type BallRecord, type CommentaryRecord, type MatchSnapshot, type TeamSummary } from '../lib/api'
 import { commentarySourceLabel, mergeBallHistory, nextBallHasGap, resolveCurrentDeliveries } from '../lib/match-centre'
 import { getChatHistory, type ChatMessage } from '../lib/fanzone-api'
 import { FanZone } from '../components/fanzone/FanZone'
@@ -36,6 +36,8 @@ function useMatchCentre(matchId: string) {
   const seqRef = useRef(0)
   const onlineRef = useRef(online)
   const snapshotSeqRef = useRef(0)
+  const snapshotRef = useRef(snapshot)
+  snapshotRef.current = snapshot
   const retryRef = useRef(0)
   const retryTimer = useRef<number | undefined>(undefined)
   const refreshSnapshot = useCallback(async () => {
@@ -51,9 +53,56 @@ function useMatchCentre(matchId: string) {
       setSnapshot(fresh)
     }
   }, [matchId])
+  const refreshScoreSummary = useCallback(async (ball: BallRecord) => {
+    if (matchId === 'demo' && persistedMatchIdRef.current && ball.matchId !== persistedMatchIdRef.current) {
+      await refreshSnapshot()
+      return
+    }
+    const summaries = await getMatches()
+    const summary = summaries.find((item) => item.id === matchId || item.id === persistedMatchIdRef.current)
+    if (!summary) return
+    const sequence = summary.latestBallSeq
+    if (sequence < snapshotSeqRef.current) return
+    snapshotSeqRef.current = sequence
+    const previous = snapshotRef.current
+    const currentInnings = previous?.innings.find((entry) => entry.inningsNumber === previous.match.currentInningsNumber)
+    const updatedInnings = summary.innings.find((entry) => entry.inningsNumber === summary.currentInningsNumber)
+    const finalDemoOverStarted = previous?.match.format === 'T20'
+      && summary.currentInningsNumber === 2
+      && updatedInnings?.score.completedOvers === 19
+      && updatedInnings.score.ballsInCurrentOver > 0
+    const refreshDetailedSnapshot = Boolean(previous && (
+      previous.match.status !== summary.status
+      || previous.match.currentInningsNumber !== summary.currentInningsNumber
+      || finalDemoOverStarted
+      || (currentInnings && updatedInnings && (
+        currentInnings.score.completedOvers !== updatedInnings.score.completedOvers
+        || currentInnings.score.status !== updatedInnings.score.status
+      ))
+    ))
+    setSnapshot((current) => current ? {
+      ...current,
+      match: {
+        ...current.match,
+        status: summary.status,
+        currentInningsNumber: summary.currentInningsNumber,
+        resultType: summary.resultType,
+        winnerTeamId: summary.winnerTeam?.id ?? null,
+        resultSummary: summary.resultSummary,
+        nextBallSeq: sequence + 1,
+      },
+      innings: current.innings.map((entry) => {
+        const updated = summary.innings.find((item) => item.inningsNumber === entry.inningsNumber)
+        return updated ? { ...entry, score: updated.score } : entry
+      }),
+      result: summary.result,
+    } : current)
+    if (refreshDetailedSnapshot) await refreshSnapshot()
+  }, [matchId, refreshSnapshot])
+
   useEffect(() => {
     if (matchId !== 'demo') return
-    const timer = window.setInterval(() => { void refreshSnapshot().catch(() => undefined) }, 2_000)
+    const timer = window.setInterval(() => { void refreshSnapshot().catch(() => undefined) }, 15_000)
     return () => window.clearInterval(timer)
   }, [matchId, refreshSnapshot])
   const refreshChat = useCallback(async () => {
@@ -126,7 +175,7 @@ function useMatchCentre(matchId: string) {
       }
       seqRef.current = ball.seq
       setBalls((current) => mergeBallHistory(current, [ball]))
-      void refreshSnapshot().catch(() => undefined)
+      void refreshScoreSummary(ball).catch(() => undefined)
     }
     function connect() {
       if (disposed || !onlineRef.current) return
@@ -163,7 +212,7 @@ function useMatchCentre(matchId: string) {
     window.addEventListener('online', onlineHandler); window.addEventListener('offline', offlineHandler)
     void load()
     return () => { disposed = true; window.removeEventListener('online', onlineHandler); window.removeEventListener('offline', offlineHandler); window.clearTimeout(retryTimer.current); socket?.close() }
-  }, [matchId, refreshSnapshot, refreshChat, cycleVersion])
+  }, [matchId, refreshSnapshot, refreshScoreSummary, refreshChat, cycleVersion])
 
   return { snapshot, balls, commentaries, chatMessages, chatError, refreshChat, leaderboardVersion, settlement, loading, error, online, socketState, retry: refreshSnapshot }
 }

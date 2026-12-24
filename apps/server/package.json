@@ -12,6 +12,7 @@
     "prisma:generate": "prisma generate",
     "prisma:migrate:deploy": "prisma migrate deploy",
     "prisma:status": "prisma migrate status",
+    "provision:admin": "tsx src/scripts/provision-admin.ts",
     "start": "node dist/index.js"
   },
   "keywords": [],

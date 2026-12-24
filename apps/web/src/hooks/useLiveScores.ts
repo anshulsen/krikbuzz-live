@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ApiError, getBallsAfter, getMatchSnapshot, getMatches, matchWebSocketUrl, type BallRecord, type MatchListItem } from '../lib/api'
+import { ApiError, getBallsAfter, getMatches, matchWebSocketUrl, type BallRecord, type MatchListItem } from '../lib/api'
 import { isAwaitingSimulatedCycle, mergeMatchRefresh, sequenceDecision } from '../lib/live-scores'
 
 type BallEnvelope = { type: 'ball'; matchId: string; seq: number; ball: BallRecord }
@@ -100,25 +100,12 @@ export function useLiveScores() {
         }
 
         const refreshMatch = async () => {
-          const snapshot = await getMatchSnapshot(match.id)
-          setMatches((currentMatches) => currentMatches.map((item) => {
-            if (item.id !== match.id) return item
-            const snapshotSequence = snapshot.match.nextBallSeq - 1
-            if (snapshotSequence < item.latestBallSeq) return item
-            const winnerTeam = snapshot.match.winnerTeamId === item.teamA.id ? item.teamA
-              : snapshot.match.winnerTeamId === item.teamB.id ? item.teamB : null
-            return {
-              ...item,
-              status: snapshot.match.status,
-              currentInningsNumber: snapshot.match.currentInningsNumber,
-              innings: snapshot.innings,
-              resultType: snapshot.match.resultType,
-              winnerTeam,
-              resultSummary: snapshot.match.resultSummary,
-              result: snapshot.result,
-              latestBallSeq: snapshotSequence,
-            }
-          }))
+          const summaries = await getMatches()
+          setMatches((currentMatches) => {
+            const summary = summaries.find((item) => item.id === match.id)
+            if (!summary) return currentMatches
+            return mergeMatchRefresh(currentMatches, [summary])
+          })
         }
 
         if (decision === 'gap') {

@@ -25,7 +25,7 @@ class MemoryChat {
     const previous = this.tail; let unlock!: () => void; this.tail = new Promise<void>((resolve) => { unlock = resolve; }); await previous;
     try {
       if (!this.matches.has(input.matchId)) throw new ChatRequestError("MATCH_NOT_FOUND");
-      const count = [...this.reservations.values()].filter((row) => row.userId === input.userId && Date.now() - row.createdAt < 10_000).length;
+      const count = [...this.reservations.values()].filter((row) => row.userId === input.userId && row.matchId === input.matchId && Date.now() - row.createdAt < 10_000).length;
       if (count >= 5) throw new ChatRequestError("RATE_LIMITED");
       const id = `r${this.reservations.size + 1}`; this.reservations.set(id, { userId: input.userId, matchId: input.matchId, createdAt: Date.now() }); return id;
     } finally { unlock(); }
@@ -86,6 +86,8 @@ describe("fan chat API", () => {
       for (let i = 0; i < 5; i++) assert.equal((await api.request("/api/matches/m1/chat", "FAN", "f1", { text: `message ${i}` })).status, 201);
       assert.equal((await api.request("/api/matches/m1/chat", "FAN", "f1", { text: "sixth" })).status, 429);
       assert.equal(moderationCalls, 5);
+      for (let i = 0; i < 5; i++) assert.equal((await api.request("/api/matches/m2/chat", "FAN", "f1", { text: `other match ${i}` })).status, 201);
+      assert.equal((await api.request("/api/matches/m1/chat", "FAN", "f1", { text: "still limited here" })).status, 429);
     } finally { await api.close(); }
     const concurrent = await startApi();
     try {
@@ -109,10 +111,21 @@ describe("fan chat API", () => {
 });
 
 describe("chat moderation", () => {
-  it("allows normal cricket banter and blocks explicit local fallback matches", () => {
+  it("allows normal cricket banter and blocks direct English and Hinglish insults", () => {
     assert.equal(moderateLocally("That bowler murdered the ball, what a killer shot").approved, true);
+    assert.equal(moderateLocally("this bowling is trash").approved, true);
     assert.equal(moderateLocally("I will kill you after the match").category, "THREAT");
     assert.equal(moderateLocally("you are a fucking worthless idiot").category, "ABUSE");
+    assert.equal(moderateLocally("you idiot").category, "ABUSE");
+    assert.equal(moderateLocally("tum bewakoof ho").category, "ABUSE");
+  });
+  it("returns 422 for the documented direct insult without Gemini", async () => {
+    const api = await startApi(new MemoryChat(), new GeminiChatModerator(undefined, "test-model", 100));
+    try {
+      const response = await api.request("/api/matches/m1/chat", "FAN", "f1", { text: "you idiot" });
+      assert.equal(response.status, 422);
+      assert.deepEqual(await response.json(), { error: { code: "MESSAGE_REJECTED", message: "This message was rejected by moderation" } });
+    } finally { await api.close(); }
   });
   it("uses a conservative local fallback when Gemini times out", async () => {
     const timeoutFetch = (async () => { const error = new Error("timeout"); error.name = "TimeoutError"; throw error; }) as typeof fetch;
@@ -123,6 +136,18 @@ describe("chat moderation", () => {
 });
 
 describe("chat persistence boundary", () => {
+  it("scopes the atomic rate-limit query by both user and match", async () => {
+    let query = ""; let values: unknown[] = [];
+    const tx = {
+      match: { findUnique: async () => ({ id: "m2" }) },
+      $queryRaw: async (parts: TemplateStringsArray, ...parameters: unknown[]) => { query = parts.join("?"); values = parameters; return [{ count: 0 }]; },
+      chatMessage: { create: async () => ({ id: "reservation" }) },
+    };
+    const db = { $transaction: async (work: (value: typeof tx) => Promise<unknown>) => work(tx) };
+    await new PrismaChatRepository(db as never).reserve({ userId: "fan-1", matchId: "m2" });
+    assert.match(query, /"userId" = \?.*"matchId" = \?/);
+    assert.ok(values.includes("fan-1")); assert.ok(values.includes("m2"));
+  });
   it("broadcasts only after commit and stores rejected outcomes with redacted content", async () => {
     let committed = false; let savedText = ""; const published: ChatMessageEvent[] = [];
     const records = new Map<string, { id: string; matchId: string; userId: string; text: string; moderationStatus: string; moderationCategory: string | null; createdAt: Date }>();

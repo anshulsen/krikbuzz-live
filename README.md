@@ -70,3 +70,11 @@ Authentication tests use an in-memory repository and do not connect to or mutate
 ## AI usage
 
 M5 uses Gemini for chat moderation with a local fallback. M6 uses Gemini to select backend fact IDs for commentary and Ask the Match; API answers are composed from persisted fact values, not free-form model text.
+
+## Competition submission
+
+- **Live link:** Not deployed or production-verified from this workspace. Add the approved public URL here after deployment verification.
+- **Architecture:** React + TypeScript + Vite frontend (`apps/web`); Express 5 + TypeScript API (`apps/server`); Prisma/PostgreSQL persistence; WebSocket replay publishes persisted ball events in match sequence order.
+- **Demo assumption:** `demo` is a clearly labelled simulated fixture. Its scores and commentary are not official match data. Ask Match claims are rendered from persisted backend facts; unsupported questions receive the documented safe refusal.
+- **Deployment:** The Vercel frontend configuration and separate always-on WebSocket-capable backend requirements are in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+- **Local checks:** `npm run test --prefix apps/server`, `npm run build:server`, `npm run test --workspace=web`, and `npm run build` from the repository root. These checks do not prove deployment or live database connectivity.

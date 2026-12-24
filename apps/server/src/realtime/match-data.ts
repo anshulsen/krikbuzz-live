@@ -33,7 +33,7 @@ export interface MatchEventSource {
   resolveMatchId?(matchId: string): Promise<string>;
   matchExists(matchId: string): Promise<boolean>;
   highWater(matchId: string): Promise<number>;
-  sequenceFloor?(matchId: string): Promise<number>;
+  sequenceFloor?(matchId: string, since?: number): Promise<number>;
   readPage(matchId: string, afterSeq: number, throughSeq: number, take: number): Promise<CommittedBallEvent[]>;
 }
 
@@ -92,8 +92,16 @@ export class PrismaMatchData implements MatchEventSource {
     const match = await this.db.match.findUnique({ where: { id: await this.resolveMatchId(matchId) }, select: { nextBallSeq: true } });
     return match ? match.nextBallSeq - 1 : 0;
   }
-  async sequenceFloor(matchId: string) {
+  async sequenceFloor(matchId: string, since = 0) {
     if (matchId === DEMO_MATCH_ALIAS) {
+      if (since === 0) {
+        const currentId = await this.resolveMatchId(DEMO_MATCH_ALIAS);
+        const [firstCurrentBall, currentMatch] = await Promise.all([
+          this.db.ball.aggregate({ where: { matchId: currentId }, _min: { seq: true } }),
+          this.db.match.findUnique({ where: { id: currentId }, select: { nextBallSeq: true } }),
+        ]);
+        return firstCurrentBall._min.seq ?? currentMatch?.nextBallSeq ?? 1;
+      }
       const ids = await this.demoCycleIds();
       if (ids.length === 0) return 1;
       const firstBall = await this.db.ball.aggregate({ where: { matchId: { in: ids } }, _min: { seq: true } });
@@ -134,26 +142,37 @@ export class PrismaMatchData implements MatchEventSource {
   }
   async list() {
     const activeDemoId = await this.resolveMatchId(DEMO_MATCH_ALIAS);
-    const matches = await this.db.match.findMany({
-      include: {
-        teamA: { include: { country: true } },
-        teamB: { include: { country: true } },
-        winnerTeam: { include: { country: true } },
-        innings: {
-          include: {
-            battingTeam: { include: { country: true } },
-            bowlingTeam: { include: { country: true } },
-            balls: { orderBy: { seq: "asc" } },
-          },
-          orderBy: { inningsNumber: "asc" },
+    const include = {
+      teamA: { include: { country: true } },
+      teamB: { include: { country: true } },
+      winnerTeam: { include: { country: true } },
+      innings: {
+        include: {
+          battingTeam: { include: { country: true } },
+          bowlingTeam: { include: { country: true } },
+          balls: { orderBy: { seq: "asc" as const } },
         },
+        orderBy: { inningsNumber: "asc" as const },
       },
-      orderBy: [{ scheduledStartAt: "desc" }, { id: "asc" }],
-    });
-    return matches.filter((match) => {
-      const isDemoCycle = match.id === DEMO_MATCH_ID || match.id.startsWith(DEMO_CYCLE_ID_PREFIX);
-      return isDemoCycle ? match.id === activeDemoId && match.status === "LIVE" : true;
-    }).map((match) => {
+    };
+    const nonDemo = { NOT: [{ id: DEMO_MATCH_ID }, { id: { startsWith: DEMO_CYCLE_ID_PREFIX } }] };
+    const [activeDemo, liveOrUpcoming, recentResults] = await Promise.all([
+      this.db.match.findUnique({ where: { id: activeDemoId }, include }),
+      this.db.match.findMany({
+        where: { ...nonDemo, status: { in: ["LIVE", "SCHEDULED"] } },
+        include, orderBy: [{ scheduledStartAt: "desc" }, { id: "asc" }],
+      }),
+      this.db.match.findMany({
+        where: { ...nonDemo, status: { in: ["COMPLETED", "ABANDONED"] } },
+        include, orderBy: [{ scheduledStartAt: "desc" }, { id: "asc" }], take: 10,
+      }),
+    ]);
+    const matches = [
+      ...(activeDemo?.status === "LIVE" ? [activeDemo] : []),
+      ...liveOrUpcoming,
+      ...recentResults,
+    ];
+    return matches.map((match) => {
       const innings = match.innings.map((entry) => ({
         inningsNumber: entry.inningsNumber,
         battingTeam: teamSummary(entry.battingTeam),

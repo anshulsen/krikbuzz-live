@@ -189,7 +189,7 @@ export function FanZone({ matchId, snapshot, online, chatMessages, chatError, re
       <form className="ask-form" onSubmit={(event) => void handleAsk(event)}><label><span>Your question</span><input name="question" type="text" maxLength={500} autoComplete="off" value={question} onChange={(event) => setQuestion(event.target.value)} placeholder="Ask about a recorded score or result…" /></label><button type="submit" disabled={!session || !question.trim() || asking}>{asking ? 'Checking match facts…' : 'Ask'}</button></form>
       {asking && <p className="ask-loading" role="status">Checking the stored match facts…</p>}
       {askError && <div className={`ask-response ask-response--${askError.kind}`} role="status"><strong>{askError.kind === 'unsupported' ? 'Not in the match data' : askError.kind === 'unavailable' ? 'Service temporarily unavailable' : 'Could not answer'}</strong><p>{askError.message}</p></div>}
-      {answer && <div className="ask-response" aria-live="polite"><strong>From match data</strong><p>{answer.answer}</p><ul>{answer.claims.map((claim) => <li key={claim.factId}>{claim.text}</li>)}</ul></div>}
+      {answer && <div className="ask-response" aria-live="polite"><strong>{answer.claims?.length ? 'From match data' : 'Not in the match data'}</strong><p>{answer.answer}</p>{answer.claims?.length ? <ul>{answer.claims.map((claim) => <li key={claim.factId}>{claim.text}</li>)}</ul> : null}</div>}
     </section>}
   </section>
 }

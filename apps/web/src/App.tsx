@@ -106,6 +106,7 @@ function App() {
     <Routes>
       <Route element={<FoundationShell />}>
         <Route index element={<LiveScoresPage />} />
+        <Route path="matches" element={<LiveScoresPage />} />
         <Route path="matches/:id" element={<MatchCentrePage />} />
         <Route path="matches/*" element={<FoundationPlaceholder title="Matches" />} />
         <Route path="series" element={<SeriesDirectoryPage />} />

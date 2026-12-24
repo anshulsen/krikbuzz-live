@@ -99,6 +99,26 @@ describe("T20 simulator", () => {
     }
   });
 
+  it("does not rotate strike on a no-ball penalty alone, but rotates on batter runs", async () => {
+    const penaltyOnly = ball({ seq: 1, legalDelivery: false, extraType: "NO_BALL", extraRuns: 1, totalRuns: 1, batterRuns: 0 });
+    const penaltyRepo = repository(match([innings("i1", 1, "A", "B", "IN_PROGRESS", [penaltyOnly])]));
+    const afterPenalty = await runSimulatorStep(penaltyRepo, "m", fixed(0.01));
+    assert.equal(afterPenalty.status, "DELIVERY");
+    if (afterPenalty.status === "DELIVERY") {
+      assert.equal(afterPenalty.delivery.batterId, "a1");
+      assert.equal(afterPenalty.delivery.nonStrikerId, "a2");
+    }
+
+    const batterRun = ball({ seq: 1, legalDelivery: false, extraType: "NO_BALL", extraRuns: 1, totalRuns: 2, batterRuns: 1 });
+    const runRepo = repository(match([innings("i1", 1, "A", "B", "IN_PROGRESS", [batterRun])]));
+    const afterRun = await runSimulatorStep(runRepo, "m", fixed(0.01));
+    assert.equal(afterRun.status, "DELIVERY");
+    if (afterRun.status === "DELIVERY") {
+      assert.equal(afterRun.delivery.batterId, "a2");
+      assert.equal(afterRun.delivery.nonStrikerId, "a1");
+    }
+  });
+
   it("switches teams and sets the second innings target to first score plus one", async () => {
     const first = innings("i1", 1, "A", "B", "COMPLETED", [
       ...Array.from({ length: 6 }, (_, index) => ball({ id: `x${index}`, seq: index + 1, deliveryIndex: index + 1, batterRuns: index === 0 ? 4 : 0, totalRuns: index === 0 ? 4 : 0 })),

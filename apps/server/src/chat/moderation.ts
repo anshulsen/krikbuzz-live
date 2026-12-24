@@ -9,7 +9,9 @@ const localRules: Array<[ModerationCategory, RegExp]> = [
   ["THREAT", /\b(?:kill yourself|go die|hope you die|bomb the stadium)\b/i],
   ["HATE", /\b(?:nigger|faggot|kike|spic|chink|wetback)\b/i],
   ["SEXUAL", /\b(?:porn|blowjob|orgasm|explicit sex)\b/i],
-  ["ABUSE", /\b(?:you(?:'re| are)|your umpire is|you look like)\s+(?:a\s+)?(?:fucking\s+)?(?:worthless|stupid|idiotic|moronic|fucking)\s+(?:idiot|moron|loser|piece of shit)\b/i],
+  ["ABUSE", /\b(?:you(?:'|’)re|you are|your umpire is|you look like)\s+(?:a\s+)?(?:fucking\s+)?(?:worthless|stupid|idiotic|moronic|fucking)\s+(?:idiot|moron|loser|piece of shit)\b/i],
+  ["ABUSE", /\b(?:you|u)\s+(?:(?:are|r)\s+)?(?:an?\s+)?(?:idiot|moron|loser)\b/i],
+  ["ABUSE", /\b(?:tu|tum)\s+(?:ek\s+)?(?:idiot|bewakoof|bewaqoof|chutiya|kamina)\s+(?:hai|ho)\b/i],
 ];
 
 export function moderateLocally(text: string): ModerationResult {

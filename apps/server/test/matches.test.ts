@@ -118,11 +118,51 @@ describe("match collection API", () => {
     assert.equal(canonicalMatchId("krikbuzz-demo-t20"), "krikbuzz-demo-t20");
     assert.equal(canonicalMatchId("other-match"), "other-match");
   });
+  it("uses the active cycle's carried sequence floor for a fresh empty-cycle replay", async () => {
+    const db = {
+      match: {
+        findFirst: async () => ({ id: "krikbuzz-demo-c-active" }),
+        findUnique: async () => ({ nextBallSeq: 101 }),
+        findMany: async () => [{ id: "krikbuzz-demo-c-old" }, { id: "krikbuzz-demo-c-active" }],
+      },
+      ball: {
+        aggregate: async ({ where }: { where: { matchId: string | { in: string[] } } }) => ({
+          _min: { seq: typeof where.matchId === "string" ? null : 1 },
+        }),
+      },
+    } as never;
+    const data = new PrismaMatchData(db);
+    assert.equal(await data.sequenceFloor("demo", 0), 101);
+    assert.equal(await data.sequenceFloor("demo", 12), 1);
+  });
+
   it("resolves the stable demo alias to the active generated cycle", async () => {
     const db = { match: { findFirst: async () => ({ id: "krikbuzz-demo-c-0123456789abcd" }) } } as never;
     const data = new PrismaMatchData(db);
     assert.equal(await data.resolveMatchId("demo"), "krikbuzz-demo-c-0123456789abcd");
     assert.equal(await data.resolveMatchId("other-match"), "other-match");
+  });
+
+  it("omits historical demo cycles and bounds completed match history", async () => {
+    const queries: Array<Record<string, unknown>> = [];
+    const db = {
+      match: {
+        findFirst: async () => ({ id: "krikbuzz-demo-c-active" }),
+        findUnique: async () => null,
+        findMany: async (args: Record<string, unknown>) => { queries.push(args); return []; },
+      },
+    } as never;
+    await new PrismaMatchData(db).list();
+    assert.equal(queries.length, 2);
+    for (const query of queries) {
+      assert.deepEqual((query.where as { NOT: unknown[] }).NOT, [
+        { id: "krikbuzz-demo-t20" },
+        { id: { startsWith: "krikbuzz-demo-c-" } },
+      ]);
+    }
+    assert.deepEqual((queries[0].where as { status: unknown }).status, { in: ["LIVE", "SCHEDULED"] });
+    assert.deepEqual((queries[1].where as { status: unknown }).status, { in: ["COMPLETED", "ABANDONED"] });
+    assert.equal(queries[1].take, 10);
   });
 
   it("resolves the demo alias for match detail without changing the stored ID", async () => {

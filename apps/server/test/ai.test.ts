@@ -67,6 +67,16 @@ describe("Ask the Match fact validation", () => {
 });
 
 describe("M6 HTTP contracts", () => {
+  it("returns the documented 200 refusal for unsupported questions", async () => {
+    const app = express(); app.use(express.json()); app.use("/api", createAiRouter({ answer: async () => { throw new UnsupportedMatchQuestion(); } } as never, { history: async () => ({ commentaries: [], nextCursor: null }) } as never, jwtSecret));
+    const server: Server = createServer(app); await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+    try {
+      const response = await fetch(`http://127.0.0.1:${port}/api/matches/m1/ask`, { method: "POST", headers: { authorization: `Bearer ${await fanToken()}`, "content-type": "application/json" }, body: JSON.stringify({ question: "What will happen tomorrow?" }) });
+      assert.equal(response.status, 200);
+      assert.deepEqual(await response.json(), { answer: "I can't answer that from the match data." });
+    } finally { await new Promise<void>((resolve) => server.close(() => resolve())); }
+  });
   it("requires authentication for Ask and returns only referenced facts", async () => {
     const ask = new AskMatchService({ forMatch: async () => ({ matchId: "m1", facts }) }, provider({ unsupported: false, claims: [{ factId: "innings-1.runs" }] }));
     const app = express(); app.use(express.json()); app.use("/api", createAiRouter(ask, { history: async () => ({ commentaries: [], nextCursor: null }) } as never, jwtSecret));
@@ -118,7 +128,7 @@ describe("commentary worker isolation and reliability", () => {
     assert.equal(jobs.published.length, 4); assert.equal(maximum, 2); assert.ok(jobs.reconcileCalls >= 1);
     assert.ok(jobs.published.every((row) => row.text === "A clean stroke sends four away."));
   });
-  it("retries provider failures up to the limit, then emits a grounded fallback", async () => {
+  it("emits grounded fallback commentary when the provider fails", async () => {
     const jobs = new FakeJobs([{ id: "j1", matchId: "m", ballId: "b1", attempts: 1 }]);
     const unavailable = new GeminiJsonClient("key", "model", 100, (async () => new Response("", { status: 503 })) as typeof fetch);
     const worker = new CommentaryWorker(jobs as never, { forBall: factsForBall }, unavailable, { concurrency: 1, pollMs: 250, maxAttempts: 2 });
@@ -126,7 +136,24 @@ describe("commentary worker isolation and reliability", () => {
     const deadline = Date.now() + 1000;
     while (!jobs.published.length && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10));
     await worker.stop();
-    assert.equal(jobs.retries.length, 1); assert.equal(jobs.published[0]?.source, "LOCAL_FALLBACK"); assert.equal(jobs.published[0]?.text, "Four off the bat");
+    assert.equal(jobs.retries.length, 0); assert.equal(jobs.published[0]?.source, "LOCAL_FALLBACK"); assert.equal(jobs.published[0]?.text, "Four off the bat");
+  });
+  it("publishes local commentary after a short provider grace period instead of retrying", async () => {
+    const jobs = new FakeJobs([{ id: "j1", matchId: "m", ballId: "b1", attempts: 1 }]);
+    const slow = new GeminiJsonClient("key", "model", 5_000, (async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+      return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify({ line: "A clean stroke sends four away." }) }] } }] }), { status: 200 });
+    }) as typeof fetch);
+    const worker = new CommentaryWorker(jobs as never, { forBall: factsForBall }, slow, { concurrency: 1, pollMs: 250, maxAttempts: 3 });
+    const startedAt = Date.now();
+    worker.start();
+    const deadline = Date.now() + 800;
+    while (!jobs.published.length && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10));
+    const elapsed = Date.now() - startedAt;
+    await worker.stop();
+    assert.equal(jobs.published[0]?.source, "LOCAL_FALLBACK");
+    assert.equal(jobs.retries.length, 0);
+    assert.ok(elapsed < 800, `fallback took ${elapsed}ms`);
   });
 });
 

@@ -169,6 +169,19 @@ describe("match realtime hub", () => {
     const sinceZero = new FakeSocket(); await new MatchHub(source).subscribe(sinceZero as never, "m", 0);
     assert.deepEqual(sinceZero.decoded().map((row) => row.seq), [1, 2]);
   });
+  it("starts a fresh demo subscription at the carried floor when the active cycle is empty", async () => {
+    const source: MatchEventSource = {
+      matchExists: async () => true,
+      highWater: async (id) => id === "demo" ? 100 : 0,
+      sequenceFloor: async (id, since) => id === "demo" && since === 0 ? 101 : 1,
+      readPage: async () => [],
+    };
+    const socket = new FakeSocket(); const hub = new MatchHub(source);
+    await hub.subscribe(socket as never, "demo", 0);
+    assert.deepEqual(socket.decoded(), []);
+    hub.publish(event("krikbuzz-demo-c-new", 101));
+    assert.deepEqual(socket.decoded().map((row) => row.seq), [101]);
+  });
   it("replays a new demo cycle from its carried sequence floor after reconnect", async () => {
     class CycleSource extends Source {
       async sequenceFloor() { return 101; }

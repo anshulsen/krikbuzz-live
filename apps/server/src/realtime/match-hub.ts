@@ -55,7 +55,7 @@ export class MatchHub {
     socket.on("close", () => this.remove(subscriber));
     socket.on("error", () => this.remove(subscriber));
     try {
-      const floor = await this.source.sequenceFloor?.(matchId);
+      const floor = await this.source.sequenceFloor?.(matchId, since);
       if (floor !== undefined && since < floor - 1) subscriber.lastSent = floor - 1;
       const highWater = await this.source.highWater(matchId);
       if (subscriber.lastSent > highWater) {

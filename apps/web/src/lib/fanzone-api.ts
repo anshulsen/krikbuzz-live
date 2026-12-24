@@ -5,7 +5,7 @@ export type UserPrediction = { id: string; innings: number; over: number; bucket
 export type LeaderboardEntry = { displayName: string; points: number; rank: number }
 export type ChatMessage = { id: string; user: { id: string; displayName: string }; text: string; createdAt: string }
 export type ChatHistory = { messages: ChatMessage[]; nextCursor: string | null }
-export type MatchAnswer = { supported: true; answer: string; claims: Array<{ factId: string; value: unknown; text: string }> }
+export type MatchAnswer = { supported?: true; answer: string; claims?: Array<{ factId: string; value: unknown; text: string }> }
 
 function auth(token: string): HeadersInit { return { Authorization: `Bearer ${token}` } }
 

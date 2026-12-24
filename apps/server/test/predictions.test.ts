@@ -194,11 +194,25 @@ describe("persisted next-over prediction opportunity", () => {
     const firstInnings = Array.from({ length: 120 }, (_, index) => persisted(index + 1, Math.floor(index / 6)));
     assert.deepEqual(nextPredictionOpportunity(match({ innings: [innings(1, firstInnings), innings(2, [], "NOT_STARTED")] })), { inningsNumber: 2, overIndex: 0 });
   });
-  it("opens next-cycle innings 1 over 1 only after the previous demo cycle completes", () => {
+  it("opens next-cycle innings 1 over 1 after completion or once innings 2's final over starts", () => {
     const nextCycle = { id: "krikbuzz-demo-c-next", status: "SCHEDULED", source: "SIMULATED", format: "T20" };
-    assert.deepEqual(nextDemoCycleOpportunity(nextCycle, true, false), { inningsNumber: 1, overIndex: 0 });
-    assert.equal(nextDemoCycleOpportunity(nextCycle, false, false), null);
-    assert.equal(nextDemoCycleOpportunity(nextCycle, true, true), null);
+    const completedPrevious = match({ id: "krikbuzz-demo-c-prev", status: "COMPLETED", currentInningsNumber: 2 });
+    assert.deepEqual(nextDemoCycleOpportunity(nextCycle, completedPrevious), { inningsNumber: 1, overIndex: 0 });
+    assert.equal(nextDemoCycleOpportunity(nextCycle, null), null);
+
+    const firstInnings = Array.from({ length: 120 }, (_, index) => persisted(index + 1, Math.floor(index / 6)));
+    const secondInningsBeforeFinalOver = Array.from({ length: 114 }, (_, index) => persisted(index + 1, Math.floor(index / 6)));
+    const secondInningsFinalOverStarted = Array.from({ length: 115 }, (_, index) => persisted(index + 1, Math.floor(index / 6)));
+    const beforeFinalOver = match({
+      id: "krikbuzz-demo-c-prev", currentInningsNumber: 2,
+      innings: [innings(1, firstInnings, "COMPLETED"), innings(2, secondInningsBeforeFinalOver)],
+    });
+    const finalOverStarted = match({
+      id: "krikbuzz-demo-c-prev", currentInningsNumber: 2,
+      innings: [innings(1, firstInnings, "COMPLETED"), innings(2, secondInningsFinalOverStarted)],
+    });
+    assert.equal(nextDemoCycleOpportunity(nextCycle, beforeFinalOver), null);
+    assert.deepEqual(nextDemoCycleOpportunity(nextCycle, finalOverStarted), { inningsNumber: 1, overIndex: 0 });
   });
 });
 

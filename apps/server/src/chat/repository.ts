@@ -29,7 +29,7 @@ export class PrismaChatRepository {
       if (users.length === 0) throw new ChatRequestError("USER_NOT_FOUND");
       const counts = await tx.$queryRaw<Array<{ count: number }>>`
         SELECT COUNT(*)::int AS "count" FROM "ChatMessage"
-        WHERE "userId" = ${input.userId} AND "createdAt" > NOW() - INTERVAL '10 seconds'
+        WHERE "userId" = ${input.userId} AND "matchId" = ${input.matchId} AND "createdAt" > NOW() - INTERVAL '10 seconds'
       `;
       if ((counts[0]?.count ?? 0) >= 5) throw new ChatRequestError("RATE_LIMITED");
       const row = await tx.chatMessage.create({ data: {
