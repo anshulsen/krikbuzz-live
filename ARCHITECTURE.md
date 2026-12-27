@@ -265,8 +265,6 @@ Ask Match builds facts from persisted match/innings/scorecard data. Common score
 - **CORS:** the production API and WebSocket upgrade allow configured exact origins. Add the Vercel production origin (and only approved preview origins) to `CORS_ORIGINS`.
 - **Migrations:** schema changes are applied through the checked-in Prisma migration process, not automatically at app startup or in the normal Azure deployment workflow.
 
-### Remaining EC2 workflow
-
-`.github/workflows/deploy-backend.yml` is also present and configured to react to successful push-triggered CI on `main`. If a self-hosted runner with labels `self-hosted`, `linux`, and `krikbuzz-production` is online and the protected `production` environment is configured, that workflow can deploy to the existing EC2/PM2 host as well. It may run alongside the Azure workflow. Repository configuration alone cannot confirm whether that runner is currently registered or online; coordinate/disable the EC2 path before treating Azure as the sole production backend.
+The EC2/PM2 deployment workflow has been removed. Azure App Service is the sole backend deployment target in this repository.
 
 The repo includes CI/build configuration and deployment workflows, but local documentation/source inspection is not proof of a successful current Azure deployment, healthy production database, or Vercel project settings. Verify those in their respective services after an approved deployment.
