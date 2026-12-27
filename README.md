@@ -135,7 +135,7 @@ Statuses below reflect source implementation; they are not claims of production 
 | WebSocket/reconnection support | Implemented | Sequenced ball replay, buffered handoff to live events, client gap recovery, and reconnect backoff. |
 | Predictions and leaderboard | Implemented | Next-over validation, unique prediction constraint, settlement, and public leaderboard endpoint. |
 | Live chat and moderation | Implemented | Authenticated fan messages, persisted moderation decisions, rate limiting, and local moderation fallback. |
-| AI commentary and Ask Match | Partial | Commentary has a local fallback. Common score/top-performer questions are answered in code; other Ask Match questions need Gemini and return unavailable when it cannot be used. |
+| AI commentary and Ask Match | Implemented | Commentary has a local fallback. Common score/top-performer questions are answered in code; other Ask Match questions need Gemini and return unavailable when it cannot be used. |
 | Match simulation/demo | Implemented | A database-backed simulated T20 demo lifecycle, with a stable `demo` alias across cycles. Its scores are not official. |
 
 ## AI usage

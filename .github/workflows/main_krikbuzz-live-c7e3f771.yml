@@ -106,6 +106,7 @@ jobs:
           npm prune --omit=dev
           test -f dist/index.js
           test -f dist/generated/prisma/client.js
+          test -f dist/generated/prisma/libquery_engine-debian-openssl-3.0.x.so.node
           test -d node_modules/@prisma/client
           mkdir -p "$RUNNER_TEMP/backend-app"
           cp package.json package-lock.json "$RUNNER_TEMP/backend-app/"

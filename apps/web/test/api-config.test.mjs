@@ -3,19 +3,35 @@ import { describe, it } from 'node:test'
 import { buildApiUrl, buildMatchWebSocketUrl, resolveApiBaseUrl } from '../src/lib/api-config.ts'
 
 describe('shared API URL configuration', () => {
-  it('uses the configured production API origin and normalizes trailing slashes', () => {
-    const base = resolveApiBaseUrl('https://api.krikbuzz.example///', false)
+  it('accepts a production HTTPS origin without requiring a trailing slash or API path', () => {
+    const base = resolveApiBaseUrl('https://api.krikbuzz.example', false)
     assert.equal(base, 'https://api.krikbuzz.example')
     assert.equal(buildApiUrl(base, '/api/matches'), 'https://api.krikbuzz.example/api/matches')
+  })
+
+  it('normalizes optional trailing slashes on a configured production origin', () => {
+    assert.equal(resolveApiBaseUrl('https://api.krikbuzz.example///', false), 'https://api.krikbuzz.example')
   })
 
   it('uses localhost:5000 as the development fallback', () => {
     assert.equal(resolveApiBaseUrl(undefined, true), 'http://localhost:5000')
   })
 
-  it('fails closed when a production API origin is missing or invalid', () => {
+  it('fails closed when a production API origin is missing or malformed', () => {
     assert.throws(() => resolveApiBaseUrl(undefined, false), /VITE_API_URL/)
-    assert.throws(() => resolveApiBaseUrl('https://api.example/path', false), /HTTP\(S\) origin/)
+    assert.throws(() => resolveApiBaseUrl('api.example', false), /valid HTTP\(S\) origin/)
+    assert.throws(() => resolveApiBaseUrl('https://', false), /valid HTTP\(S\) origin/)
+  })
+
+  it('rejects non-origin URLs, credentials, and non-HTTP protocols', () => {
+    for (const value of [
+      'https://api.example/path',
+      'https://api.example?mode=prod',
+      'https://user:pass@api.example',
+      'ftp://api.example',
+    ]) {
+      assert.throws(() => resolveApiBaseUrl(value, false), /HTTP\(S\) origin/)
+    }
   })
 
   it('maps HTTPS to WSS and retains match replay parameters', () => {

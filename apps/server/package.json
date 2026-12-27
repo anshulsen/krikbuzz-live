@@ -7,7 +7,7 @@
     "verify:competition": "tsx --test test/realtime.test.ts test/predictions.test.ts test/chat.test.ts",
     "predev": "prisma generate",
     "dev": "tsx watch src/index.ts",
-    "build": "prisma generate && tsc -p tsconfig.json",
+    "build": "prisma generate && tsc -p tsconfig.json && node copy-prisma-engine.mjs",
     "prisma:validate": "prisma validate",
     "prisma:generate": "prisma generate",
     "prisma:migrate:deploy": "prisma migrate deploy",
