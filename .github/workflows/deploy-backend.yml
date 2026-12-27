@@ -1,7 +1,10 @@
-name: Backend deployment preflight
+name: Deploy backend to EC2
 
 on:
-  workflow_dispatch:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
 
 permissions:
   contents: read
@@ -11,12 +14,203 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  deployment-preflight:
-    name: Verify deployment setup is ready
-    if: github.ref == 'refs/heads/main'
+  backend-node22-compatibility:
+    name: Verify backend on production Node.js 22
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main'
     runs-on: ubuntu-latest
-    environment: production
+    timeout-minutes: 20
+    env:
+      DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/krikbuzz_ci?schema=public
+      DIRECT_URL: postgresql://ci:ci@127.0.0.1:5432/krikbuzz_ci?schema=public
     steps:
-      - name: Report that deployment is intentionally not configured
+      - name: Check out the CI-tested commit
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+
+      - name: Set up Node.js 22.24.0
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22.24.0
+          cache: npm
+          cache-dependency-path: apps/server/package-lock.json
+
+      - name: Install backend dependencies
+        run: npm ci --prefix apps/server
+
+      - name: Run backend tests
+        run: npm test --prefix apps/server
+
+      - name: Validate Prisma schema
+        run: npm run prisma:validate --prefix apps/server
+
+      - name: Generate Prisma client and build backend
+        run: npm run build:server
+
+  deploy:
+    name: Deploy one EC2 backend instance
+    needs: backend-node22-compatibility
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main'
+    runs-on: [self-hosted, linux, krikbuzz-production]
+    timeout-minutes: 30
+    environment: production
+    env:
+      DEPLOY_SHA: ${{ github.event.workflow_run.head_sha }}
+      BACKEND_HEALTH_URL: ${{ vars.BACKEND_HEALTH_URL }}
+    steps:
+      - name: Verify runner, production checkout, PM2, and target freshness
+        id: preflight
+        shell: bash
         run: |
-          echo "::warning::No backend deployment was performed. Verify the EC2 host, SSH trust, deployment path, PM2 process, build environment, and rollback procedure before adding deployment commands."
+          set -euo pipefail
+          deploy_dir=/home/ec2-user/krikbuzz-live
+          expected_origin=https://github.com/anshulsen/krikbuzz-live
+
+          if [ "$(node --version)" != "v22.24.0" ]; then
+            echo "::error::The deployment runner must use the existing Node.js v22.24.0 runtime."
+            exit 1
+          fi
+          command -v npm >/dev/null
+          command -v pm2 >/dev/null
+          command -v curl >/dev/null
+
+          actual_root="$(git -C "$deploy_dir" rev-parse --show-toplevel)"
+          if [ "$actual_root" != "$deploy_dir" ]; then
+            echo "::error::The configured deployment path is not the expected Git repository root."
+            exit 1
+          fi
+          branch="$(git -C "$deploy_dir" branch --show-current)"
+          if [ -n "$branch" ] && [ "$branch" != "main" ]; then
+            echo "::error::The deployment checkout must be on main or a detached deployed commit."
+            exit 1
+          fi
+          if [ -n "$(git -C "$deploy_dir" status --porcelain --untracked-files=all)" ]; then
+            echo "::error::The deployment checkout is not clean; refusing to overwrite local files."
+            exit 1
+          fi
+          remote="$(git -C "$deploy_dir" remote get-url origin)"
+          case "$remote" in
+            "$expected_origin"|"$expected_origin.git"|git@github.com:anshulsen/krikbuzz-live.git) ;;
+            *) echo "::error::The deployment checkout origin does not match the expected repository."; exit 1 ;;
+          esac
+
+          if [ -z "$BACKEND_HEALTH_URL" ] || [[ "$BACKEND_HEALTH_URL" != http://* && "$BACKEND_HEALTH_URL" != https://* ]] || [[ "$BACKEND_HEALTH_URL" == */ ]]; then
+            echo "::error::Set production environment variable BACKEND_HEALTH_URL to the backend origin without a trailing slash."
+            exit 1
+          fi
+
+          pm2 jlist | node -e '
+            let input = "";
+            process.stdin.setEncoding("utf8");
+            process.stdin.on("data", chunk => input += chunk);
+            process.stdin.on("end", () => {
+              let processes;
+              try { processes = JSON.parse(input); }
+              catch { console.error("::error::PM2 process metadata could not be parsed."); process.exit(1); }
+              const matches = processes.filter(item => item.name === "krikbuzz-api");
+              if (matches.length !== 1) {
+                console.error("::error::Expected exactly one PM2 process named krikbuzz-api."); process.exit(1);
+              }
+              const config = matches[0].pm2_env ?? {};
+              if (config.status !== "online" || config.exec_mode !== "fork_mode" || config.pm_cwd !== "/home/ec2-user/krikbuzz-live/apps/server") {
+                console.error("::error::PM2 must have one online fork-mode process with the documented backend working directory."); process.exit(1);
+              }
+              if (Number(config.kill_timeout ?? 0) < 10000) {
+                console.error("::error::Configure and verify PM2 kill_timeout of at least 10000 ms before automatic restarts."); process.exit(1);
+              }
+              console.log("PM2 process count, status, mode, working directory, and shutdown timeout are valid.");
+            });
+          '
+
+          git -C "$deploy_dir" fetch --prune origin main
+          remote_sha="$(git -C "$deploy_dir" rev-parse refs/remotes/origin/main)"
+          if [ "$remote_sha" != "$DEPLOY_SHA" ]; then
+            echo "should_deploy=false" >> "$GITHUB_OUTPUT"
+            echo "A newer main commit exists; this stale CI result will not deploy." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          previous_sha="$(git -C "$deploy_dir" rev-parse HEAD)"
+          echo "previous_sha=$previous_sha" >> "$GITHUB_OUTPUT"
+          echo "should_deploy=true" >> "$GITHUB_OUTPUT"
+
+      - name: Gracefully stop the existing PM2 process
+        if: steps.preflight.outputs.should_deploy == 'true'
+        run: pm2 stop krikbuzz-api
+
+      - name: Check out, install, and build the CI-tested commit
+        if: steps.preflight.outputs.should_deploy == 'true'
+        env:
+          DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/krikbuzz_ci?schema=public
+          DIRECT_URL: postgresql://ci:ci@127.0.0.1:5432/krikbuzz_ci?schema=public
+        shell: bash
+        run: |
+          set -euo pipefail
+          deploy_dir=/home/ec2-user/krikbuzz-live
+          git -C "$deploy_dir" checkout --detach "$DEPLOY_SHA"
+          cd "$deploy_dir"
+          npm ci --prefix apps/server
+          npm run build:server
+
+      - name: Restart the existing process and verify health
+        if: steps.preflight.outputs.should_deploy == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          pm2 restart krikbuzz-api
+
+          check_health() {
+            local path="$1"
+            local attempt code
+            for attempt in {1..12}; do
+              code="$(curl --silent --output /dev/null --write-out '%{http_code}' "$BACKEND_HEALTH_URL$path" || true)"
+              if [ "$code" = "200" ]; then return 0; fi
+              sleep 5
+            done
+            echo "::error::Backend health check failed at $path after restart."
+            return 1
+          }
+          check_health /api/health
+          check_health /api/health/db
+          printf '## Backend deployment succeeded\n\n- Commit: `%s`\n- Checks: `/api/health`, `/api/health/db`\n' "$DEPLOY_SHA" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Roll back to the previous commit after a failed deployment
+        if: failure() && steps.preflight.outputs.should_deploy == 'true'
+        env:
+          PREVIOUS_SHA: ${{ steps.preflight.outputs.previous_sha }}
+          DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/krikbuzz_ci?schema=public
+          DIRECT_URL: postgresql://ci:ci@127.0.0.1:5432/krikbuzz_ci?schema=public
+        shell: bash
+        run: |
+          set -euo pipefail
+          deploy_dir=/home/ec2-user/krikbuzz-live
+          if [ -z "$PREVIOUS_SHA" ]; then
+            echo "::error::Previous deployment SHA is unavailable; automatic rollback cannot proceed."
+            exit 1
+          fi
+          git -C "$deploy_dir" checkout --detach "$PREVIOUS_SHA"
+          cd "$deploy_dir"
+          npm ci --prefix apps/server
+          npm run build:server
+          unset DATABASE_URL DIRECT_URL
+          pm2 restart krikbuzz-api
+
+          for path in /api/health /api/health/db; do
+            healthy=false
+            for attempt in {1..12}; do
+              code="$(curl --silent --output /dev/null --write-out '%{http_code}' "$BACKEND_HEALTH_URL$path" || true)"
+              if [ "$code" = "200" ]; then healthy=true; break; fi
+              sleep 5
+            done
+            if [ "$healthy" != "true" ]; then
+              echo "::error::Health check failed after rollback at $path. Manual intervention is required."
+              exit 1
+            fi
+          done
+          printf '## Backend rollback completed\n\n- Restored commit: `%s`\n' "$PREVIOUS_SHA" >> "$GITHUB_STEP_SUMMARY"

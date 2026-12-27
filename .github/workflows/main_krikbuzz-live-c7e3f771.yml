@@ -4,62 +4,227 @@
 name: Build and deploy Node.js app to Azure Web App - krikbuzz-live-c7e3f771
 
 on:
-  push:
-    branches:
-      - 'main'
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
 
 jobs:
-  build:
+  validate-trigger:
     runs-on: ubuntu-latest
     permissions:
-      contents: read #This is required for actions/checkout
+      contents: read
+    outputs:
+      deploy_sha: ${{ steps.validate.outputs.deploy_sha }}
+    steps:
+      - name: Validate CI event or manual main dispatch
+        id: validate
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          UPSTREAM_WORKFLOW: ${{ github.event.workflow_run.name }}
+          UPSTREAM_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          UPSTREAM_EVENT: ${{ github.event.workflow_run.event }}
+          UPSTREAM_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          UPSTREAM_REPOSITORY: ${{ github.event.workflow_run.head_repository.full_name }}
+          UPSTREAM_SHA: ${{ github.event.workflow_run.head_sha }}
+          DISPATCH_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          expected_repository=anshulsen/krikbuzz-live
+          if [ "$GITHUB_REPOSITORY" != "$expected_repository" ]; then
+            echo "::error::This deployment workflow is restricted to the expected repository."
+            exit 1
+          fi
 
+          if [ "$EVENT_NAME" = "workflow_run" ]; then
+            if [ "$UPSTREAM_WORKFLOW" != "CI" ] || [ "$UPSTREAM_CONCLUSION" != "success" ] || [ "$UPSTREAM_EVENT" != "push" ] || [ "$UPSTREAM_BRANCH" != "main" ] || [ "$UPSTREAM_REPOSITORY" != "$expected_repository" ]; then
+              echo "::error::Deployment requires successful push-triggered CI from main in the expected repository."
+              exit 1
+            fi
+            deploy_sha="$UPSTREAM_SHA"
+          elif [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+              echo "::error::Manual deployments are allowed only from main."
+              exit 1
+            fi
+            deploy_sha="$DISPATCH_SHA"
+          else
+            echo "::error::Unsupported deployment trigger."
+            exit 1
+          fi
+
+          if [[ ! "$deploy_sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::The tested commit SHA is missing or invalid."
+            exit 1
+          fi
+          echo "deploy_sha=$deploy_sha" >> "$GITHUB_OUTPUT"
+          echo "Validated deployment target: \`$deploy_sha\`." >> "$GITHUB_STEP_SUMMARY"
+
+  backend-package:
+    needs: validate-trigger
+    if: needs.validate-trigger.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/krikbuzz_ci?schema=public
+      DIRECT_URL: postgresql://ci:ci@127.0.0.1:5432/krikbuzz_ci?schema=public
     steps:
       - uses: actions/checkout@v4
-
-      - name: Set up Node.js version
-        uses: actions/setup-node@v3
         with:
-          node-version: '26.x'
+          ref: ${{ needs.validate-trigger.outputs.deploy_sha }}
 
-      - name: npm install, build, and test
+      - name: Set up Node.js 26
+        uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+          cache: npm
+          cache-dependency-path: apps/server/package-lock.json
+
+      - name: Install backend dependencies
+        working-directory: apps/server
+        run: npm ci
+
+      - name: Run backend tests
+        working-directory: apps/server
+        run: npm test
+
+      - name: Validate Prisma schema
+        working-directory: apps/server
+        run: npm run prisma:validate
+
+      - name: Build backend and generate Prisma client
+        working-directory: apps/server
+        run: npm run build
+
+      - name: Prepare production backend artifact
+        working-directory: apps/server
         run: |
-          npm install
-          npm run build --if-present
-          npm run test --if-present
+          npm prune --omit=dev
+          test -f dist/index.js
+          test -f dist/generated/prisma/client.js
+          test -d node_modules/@prisma/client
+          mkdir -p "$RUNNER_TEMP/backend-app"
+          cp package.json package-lock.json "$RUNNER_TEMP/backend-app/"
+          cp -a dist node_modules "$RUNNER_TEMP/backend-app/"
+          (cd "$RUNNER_TEMP/backend-app" && zip -qr "$RUNNER_TEMP/backend-app.zip" .)
 
-      - name: Upload artifact for deployment job
+      - name: Upload production backend artifact
         uses: actions/upload-artifact@v4
         with:
-          name: node-app
-          path: .
+          name: backend-app
+          path: ${{ runner.temp }}/backend-app.zip
+          if-no-files-found: error
+
+  manual-checks:
+    needs: validate-trigger
+    if: github.event_name == 'workflow_dispatch' && needs.validate-trigger.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the manually selected main commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.validate-trigger.outputs.deploy_sha }}
+
+      - name: Set up Node.js 26
+        uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Check commit whitespace
+        run: git show --check --oneline "$GITHUB_SHA"
+
+      - name: Install frontend workspace dependencies
+        run: npm ci --include=optional
+
+      - name: Run frontend tests
+        run: npm test --workspace=web
+
+      - name: Run frontend lint
+        run: npm run lint
+
+      - name: Validate Vercel configuration
+        run: node -e "JSON.parse(require('node:fs').readFileSync('vercel.json', 'utf8')); console.log('vercel.json is valid JSON')"
+
+      - name: Run frontend TypeScript and production build
+        run: npm run build --workspace=web
 
   deploy:
+    name: Deploy backend to Azure App Service
+    needs: [validate-trigger, backend-package, manual-checks]
+    if: >-
+      always() &&
+      needs.validate-trigger.result == 'success' &&
+      needs.backend-package.result == 'success' &&
+      ((github.event_name == 'workflow_run' && needs.manual-checks.result == 'skipped') ||
+       (github.event_name == 'workflow_dispatch' && needs.manual-checks.result == 'success'))
     runs-on: ubuntu-latest
-    needs: build
+    timeout-minutes: 20
+    concurrency:
+      group: azure-backend-production
+      cancel-in-progress: false
     permissions:
-      id-token: write #This is required for requesting the JWT
-      contents: read #This is required for actions/checkout
-
+      actions: read
+      id-token: write
+      contents: read
+    env:
+      DEPLOY_SHA: ${{ needs.validate-trigger.outputs.deploy_sha }}
     steps:
-      - name: Download artifact from build job
+      - name: Download production backend artifact
         uses: actions/download-artifact@v4
         with:
-          name: node-app
-      
+          name: backend-app
+          path: ${{ runner.temp }}
+
+      - name: Skip stale or already-deployed commit
+        id: deployment-gate
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          current_main_sha="$(gh api "repos/${GITHUB_REPOSITORY}/commits/main" --jq '.sha')"
+          if [ "$current_main_sha" != "$DEPLOY_SHA" ]; then
+            echo "skip_deploy=true" >> "$GITHUB_OUTPUT"
+            echo "main advanced after checks; skipping stale tested commit \`$DEPLOY_SHA\`." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          previous_runs="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/workflows/main_krikbuzz-live-c7e3f771.yml/runs?head_sha=${DEPLOY_SHA}&per_page=100" --jq '.workflow_runs[].id')"
+          while IFS= read -r run_id; do
+            if [[ -z "$run_id" || "$run_id" == "$GITHUB_RUN_ID" ]]; then
+              continue
+            fi
+            deployed_step_count="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/jobs?per_page=100" --jq '[.jobs[]?.steps[]? | select(.name == "Deploy backend ZIP to Azure App Service" and .conclusion == "success")] | length')"
+            if [ "$deployed_step_count" -gt 0 ]; then
+              echo "skip_deploy=true" >> "$GITHUB_OUTPUT"
+              echo "Commit \`$DEPLOY_SHA\` was already deployed successfully; skipping duplicate deployment." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          done <<< "$previous_runs"
+          echo "skip_deploy=false" >> "$GITHUB_OUTPUT"
+
       - name: Login to Azure
+        if: steps.deployment-gate.outputs.skip_deploy != 'true'
         uses: azure/login@v2
         with:
           client-id: "60c5040d-1406-4a24-84a8-40d4a2f07a4b"
           tenant-id: "0ef08442-0259-44ff-b453-f744a570145b"
           subscription-id: "2cf1101f-378a-4c26-a45f-8d97439d1ac6"
 
-      - name: 'Deploy to Azure Web App'
+      - name: Deploy backend ZIP to Azure App Service
         id: deploy-to-webapp
+        if: steps.deployment-gate.outputs.skip_deploy != 'true'
         uses: azure/webapps-deploy@v3
         with:
           app-name: 'krikbuzz-live-c7e3f771'
           slot-name: 'Production'
-          package: .
-          
+          package: ${{ runner.temp }}/backend-app.zip
