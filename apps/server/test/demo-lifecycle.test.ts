@@ -27,6 +27,7 @@ function lifecycle(overrides: Partial<DemoLifecycleDeps> = {}) {
 function seedDb() {
   const countries = new Map<string, any>(); const teams = new Map<string, any>(); const players = new Map<string, any>(); const matches = new Map<string, any>();
   let matchCreates = 0; let firstInnings: any;
+  const advisoryLockSql: string[] = [];
   let transactionTail = Promise.resolve();
   const db: any = {
     country: { async upsert({ where, create, update }: any) { const found = [...countries.values()].find((item) => item.code === where.code); const row = found ? { ...found, ...update } : create; countries.set(row.id, row); return row; } },
@@ -56,15 +57,28 @@ function seedDb() {
       let unlock!: () => void;
       transactionTail = new Promise<void>((resolve) => { unlock = resolve; });
       await previous;
-      try { return await fn({ $queryRaw: async () => [], match: db.match, ball: { async aggregate({ where }: any) { const ids = where.matchId.in ?? [where.matchId]; return { _max: { seq: Math.max(0, ...ids.map((id: string) => matches.get(id)?.ballMaxSeq ?? 0)) || null } }; } }, innings: { async create({ data }: any) {
-        firstInnings = data;
-        const row = { id: `innings-${data.matchId}`, ...data };
-        matches.get(data.matchId)?.innings.push(row);
-        return row;
-      } } }); } finally { unlock(); }
+      try { return await fn({
+        $executeRaw: async (query: TemplateStringsArray) => {
+          const sql = query.join("");
+          if (sql.includes("pg_advisory_xact_lock")) advisoryLockSql.push(sql);
+          return 0;
+        },
+        $queryRaw: async (query: TemplateStringsArray) => {
+          if (query.join("").includes("pg_advisory_xact_lock")) throw new Error("Failed to deserialize column of type void");
+          return [];
+        },
+        match: db.match,
+        ball: { async aggregate({ where }: any) { const ids = where.matchId.in ?? [where.matchId]; return { _max: { seq: Math.max(0, ...ids.map((id: string) => matches.get(id)?.ballMaxSeq ?? 0)) || null } }; } },
+        innings: { async create({ data }: any) {
+          firstInnings = data;
+          const row = { id: `innings-${data.matchId}`, ...data };
+          matches.get(data.matchId)?.innings.push(row);
+          return row;
+        } },
+      }); } finally { unlock(); }
     },
   };
-  return { db: db as PrismaClient, countries, teams, players, matches, get matchCreates() { return matchCreates; }, get firstInnings() { return firstInnings; } };
+  return { db: db as PrismaClient, countries, teams, players, matches, advisoryLockSql, get matchCreates() { return matchCreates; }, get firstInnings() { return firstInnings; } };
 }
 const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
 
@@ -75,6 +89,18 @@ describe("demo match setup and lifecycle", () => {
     assert.ok([...store.teams.values()].every((team) => team.kind === "NATIONAL"));
     assert.equal(store.players.get("player-ind-06").role, "WICKET_KEEPER");
   });
+  it("executes the void-returning advisory lock as a command and keeps initialization idempotent", async () => {
+    const store = seedDb();
+    const first = await ensureDemoMatch(store.db);
+    const second = await ensureDemoMatch(store.db);
+    const expectedSql = "SELECT pg_advisory_xact_lock(hashtext('krikbuzz-demo-t20-cycle'))";
+
+    assert.equal(first.created, true);
+    assert.equal(second.created, false);
+    assert.deepEqual(store.advisoryLockSql, [expectedSql, expectedSql]);
+    assert.equal(store.matchCreates, 2);
+  });
+
   it("creates the public demo match with the existing T20 setup and reuses it", async () => {
     const store = seedDb(); const created = await ensureDemoMatch(store.db);
     assert.equal(created.created, true); assert.equal(created.match.id, DEMO_MATCH_ID);

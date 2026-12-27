@@ -6,7 +6,7 @@ import { SignJWT } from "jose";
 import { DEMO_MATCH_ALIAS, canonicalMatchId, PrismaMatchData, type MatchEventSource } from "../src/realtime/match-data.js";
 import { createMatchesRouter } from "../src/routes/matches.js";
 
-async function testServer(data: MatchEventSource & { list: () => Promise<unknown[]> }) {
+async function testServer(data: object) {
   const app = express();
   app.use("/api/matches", createMatchesRouter(data as never));
   const server: Server = createServer(app);
@@ -20,7 +20,15 @@ async function testServer(data: MatchEventSource & { list: () => Promise<unknown
 
 const authSecret = "competition-test-secret-with-more-than-32-characters";
 async function authToken(role: "FAN" | "ADMIN") {
-  return new SignJWT({ role }).setProtectedHeader({ alg: "HS256" }).setSubject(`${role.toLowerCase()}-user`).setIssuer("krikbuzz-live").setAudience("krikbuzz-live-api").setIssuedAt().setExpirationTime("1h").sign(new TextEncoder().encode(authSecret));
+  const issuedAt = Math.floor(Date.now() / 1000);
+  return new SignJWT({
+    role,
+    sub: `${role.toLowerCase()}-user`,
+    iss: "krikbuzz-live",
+    aud: "krikbuzz-live-api",
+    iat: issuedAt,
+    exp: issuedAt + 3600,
+  }).setProtectedHeader({ alg: "HS256" }).sign(new TextEncoder().encode(authSecret));
 }
 
 describe("match collection API", () => {
@@ -163,6 +171,32 @@ describe("match collection API", () => {
     assert.deepEqual((queries[0].where as { status: unknown }).status, { in: ["LIVE", "SCHEDULED"] });
     assert.deepEqual((queries[1].where as { status: unknown }).status, { in: ["COMPLETED", "ABANDONED"] });
     assert.equal(queries[1].take, 10);
+  });
+
+  it("includes the active demo in the public list using the stable demo ID", async () => {
+    const activeDemoId = "krikbuzz-demo-c-active";
+    const activeDemo = {
+      id: activeDemoId, source: "SIMULATED", format: "T20", status: "LIVE",
+      teamAId: "team-ind", teamBId: "team-aus", nextBallSeq: 1,
+      teamA: { id: "team-ind", name: "India", shortName: "IND", country: null },
+      teamB: { id: "team-aus", name: "Australia", shortName: "AUS", country: null },
+      winnerTeam: null, innings: [], venue: "Krikbuzz Demo Oval (Fictional)",
+      scheduledStartAt: null, currentInningsNumber: 1, resultType: null, resultSummary: "Simulated demo fixture; not an official cricket score.",
+    };
+    const db = { match: {
+      findFirst: async () => ({ id: activeDemoId }),
+      findUnique: async ({ where }: { where: { id: string } }) => where.id === activeDemoId ? activeDemo : null,
+      findMany: async () => [],
+    } } as never;
+    const server = await testServer(new PrismaMatchData(db));
+    try {
+      const response = await server.request("/api/matches");
+      assert.equal(response.status, 200);
+      const payload = await response.json() as { matches: Array<{ id: string; source: string; status: string }> };
+      assert.deepEqual(payload.matches.map(({ id, source, status }) => ({ id, source, status })), [
+        { id: "demo", source: "SIMULATED", status: "LIVE" },
+      ]);
+    } finally { await server.close(); }
   });
 
   it("resolves the demo alias for match detail without changing the stored ID", async () => {

@@ -68,8 +68,9 @@ export async function ensureDemoMatch(db: PrismaClient) {
     }
   };
   return db.$transaction(async (tx) => {
-    // Serialize cycle selection/creation across server processes without a schema change.
-    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext('krikbuzz-demo-t20-cycle'))`;
+    // Serialize cycle selection/creation across processes. The lock returns PostgreSQL void,
+    // so execute it as a command rather than asking Prisma to deserialize a result column.
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('krikbuzz-demo-t20-cycle'))`;
     const existing = await tx.match.findUnique({ where: { id: DEMO_MATCH_ID }, include: { innings: true } });
     if (existing) {
       validate(existing);
