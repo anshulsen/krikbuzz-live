@@ -155,3 +155,15 @@ vite.config.ts.timestamp-*
 .nx/cache
 .nx/workspace-data
 .nx/migrate-runs
+
+# Local agent instructions and skill references
+/AGENTS.md
+/.agents/skills/
+/UI_UX_GUIDELINES.md
+
+# Local audit and planning artifacts
+/F7-check.txt
+/F7-lock-review.txt
+/F7-review.diff
+/PLAN.md
+/KRIKBUZZ_FIX_DOCUMENTATION.md
